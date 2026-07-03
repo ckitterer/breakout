@@ -10,6 +10,11 @@
   --shadow: 0 24px 80px rgba(0, 0, 0, 0.42);
 }
 
+html {
+  --hidden-cursor: url("data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==")
+    0 0, none;
+}
+
 * {
   box-sizing: border-box;
 }
@@ -33,16 +38,21 @@ body {
 }
 
 .shell {
-  width: min(100%, 980px);
+  width: min(100%, 1240px);
+  display: grid;
+  grid-template-columns: minmax(220px, 280px) minmax(0, 1fr);
+  align-items: start;
+  gap: 20px;
+}
+
+.sidebar {
   display: grid;
   gap: 16px;
 }
 
 .hud {
-  display: flex;
-  gap: 16px;
-  align-items: center;
-  justify-content: space-between;
+  display: grid;
+  gap: 14px;
   padding: 16px 18px;
   border: 1px solid var(--panel-border);
   border-radius: 20px;
@@ -71,7 +81,7 @@ body {
 .hint {
   color: var(--muted);
   font-size: 0.95rem;
-  text-align: right;
+  line-height: 1.45;
 }
 
 .ghost-button {
@@ -92,17 +102,18 @@ body {
 
 .effects-panel {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: 10px;
   min-height: 42px;
 }
 
 .effect-chip {
-  display: inline-flex;
+  display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 10px;
   padding: 10px 14px;
-  border-radius: 999px;
+  border-radius: 16px;
   border: 1px solid rgba(151, 173, 255, 0.18);
   background: rgba(10, 16, 30, 0.62);
   color: var(--text);
@@ -131,6 +142,7 @@ body {
   background:
     radial-gradient(circle at top, rgba(125, 211, 252, 0.1), transparent 28%),
     linear-gradient(180deg, rgba(8, 13, 24, 0.8), rgba(6, 10, 20, 0.96));
+  align-self: start;
 }
 
 canvas {
@@ -139,7 +151,18 @@ canvas {
   height: auto;
   aspect-ratio: 3 / 2;
   touch-action: none;
-  cursor: none;
+}
+
+.stage.hide-cursor,
+.stage.hide-cursor * {
+  cursor: var(--hidden-cursor) !important;
+}
+
+html.game-cursor-hidden,
+html.game-cursor-hidden *,
+body.game-cursor-hidden,
+body.game-cursor-hidden * {
+  cursor: var(--hidden-cursor) !important;
 }
 
 .overlay {
@@ -177,12 +200,21 @@ canvas {
   background: linear-gradient(135deg, var(--accent), #a78bfa);
   color: #06101d;
   font-weight: 700;
-  cursor: pointer;
   box-shadow: 0 14px 30px rgba(125, 211, 252, 0.24);
 }
 
 .overlay button:hover {
   filter: brightness(1.05);
+}
+
+@media (max-width: 980px) {
+  .shell {
+    grid-template-columns: 1fr;
+  }
+
+  .sidebar {
+    order: 0;
+  }
 }
 
 @media (max-width: 720px) {
@@ -191,11 +223,11 @@ canvas {
   }
 
   .hud {
-    flex-direction: column;
-    align-items: flex-start;
+    gap: 12px;
   }
 
-  .hint {
-    text-align: left;
+  .effects-panel {
+    flex-direction: row;
+    flex-wrap: wrap;
   }
 }

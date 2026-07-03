@@ -1,6 +1,7 @@
 import "./style.css";
 
 const canvas = document.getElementById("game") as HTMLCanvasElement;
+const stage = canvas.closest(".stage") as HTMLElement | null;
 const scoreEl = document.getElementById("score") as HTMLElement;
 const livesEl = document.getElementById("lives") as HTMLElement;
 const levelEl = document.getElementById("level") as HTMLElement;
@@ -14,6 +15,7 @@ const pauseButton = document.getElementById("pauseButton") as HTMLButtonElement;
 
 if (
   !(canvas instanceof HTMLCanvasElement) ||
+  !(stage instanceof HTMLElement) ||
   !scoreEl ||
   !livesEl ||
   !levelEl ||
@@ -154,6 +156,7 @@ type GameState = {
   powerUps: PowerUpDrop[];
   effects: EffectState;
   lastTime: number;
+  pointerInsideStage: boolean;
 };
 
 type PowerUpConfig = {
@@ -213,6 +216,7 @@ const state: GameState = {
     lastLaserShotAt: 0,
   },
   lastTime: 0,
+  pointerInsideStage: false,
 };
 
 const paddle = {
@@ -379,6 +383,19 @@ function syncHud(): void {
   highScoreEl.textContent = String(state.highScore);
   pauseButton.textContent = state.phase === "paused" ? "Weiter" : "Pause";
   pauseButton.disabled = !(state.phase === "playing" || state.phase === "paused");
+  syncStageCursor();
+}
+
+/**
+ * Shows the system cursor only when the player needs to click visible UI inside the stage.
+ * During active play the paddle replaces the mouse cursor, so the browser cursor stays hidden.
+ */
+function syncStageCursor(): void {
+  const hideCursor = state.phase === "playing" && state.pointerInsideStage;
+
+  stage.classList.toggle("hide-cursor", hideCursor);
+  document.documentElement.classList.toggle("game-cursor-hidden", hideCursor);
+  document.body.classList.toggle("game-cursor-hidden", hideCursor);
 }
 
 /** Converts remaining milliseconds into a compact user-facing timer label. */
@@ -1393,6 +1410,8 @@ function setPaddleFromClientX(clientX: number): void {
 /** Handles pointer presses for direct paddle control, launching balls and firing lasers. */
 function handlePointerDown(event: PointerEvent): void {
   ensureAudio();
+  state.pointerInsideStage = true;
+  syncStageCursor();
   setPaddleFromClientX(event.clientX);
 
   if (state.phase === "playing") {
@@ -1410,12 +1429,26 @@ function handlePointerDown(event: PointerEvent): void {
 
 /** Keeps the paddle directly bound to the pointer position. */
 function handlePointerMove(event: PointerEvent): void {
+  state.pointerInsideStage = true;
+  syncStageCursor();
   setPaddleFromClientX(event.clientX);
 }
 
 /** Mirrors regular mouse movement into the same strict paddle-control path. */
 function handleMouseMove(event: MouseEvent): void {
   setPaddleFromClientX(event.clientX);
+}
+
+/** Marks whether the system pointer is currently over the playable stage. */
+function handleStagePointerEnter(): void {
+  state.pointerInsideStage = true;
+  syncStageCursor();
+}
+
+/** Restores the system cursor once the pointer leaves the stage bounds. */
+function handleStagePointerLeave(): void {
+  state.pointerInsideStage = false;
+  syncStageCursor();
 }
 
 /** Pointer release needs no extra cleanup because the last paddle position should remain active. */
@@ -1450,6 +1483,8 @@ window.addEventListener("visibilitychange", () => {
 canvas.addEventListener("pointerdown", handlePointerDown);
 canvas.addEventListener("pointermove", handlePointerMove);
 canvas.addEventListener("pointerrawupdate", handlePointerMove as EventListener);
+stage.addEventListener("pointerenter", handleStagePointerEnter);
+stage.addEventListener("pointerleave", handleStagePointerLeave);
 window.addEventListener("mousemove", handleMouseMove);
 canvas.addEventListener("pointerup", handlePointerUp);
 canvas.addEventListener("pointerleave", handlePointerUp);
