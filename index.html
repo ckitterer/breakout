@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Breakout</title>
+  </head>
+  <body>
+    <main class="shell">
+      <section class="hud" aria-label="Spielstatus">
+        <div>
+          <span class="label">Punkte</span>
+          <strong id="score">0</strong>
+        </div>
+        <div>
+          <span class="label">Leben</span>
+          <strong id="lives">3</strong>
+        </div>
+        <div>
+          <span class="label">Level</span>
+          <strong id="level">1</strong>
+        </div>
+        <div>
+          <span class="label">Highscore</span>
+          <strong id="highScore">0</strong>
+        </div>
+        <div class="hint">Steuerung: Pfeiltasten, A/D, Maus oder Touch</div>
+        <button id="pauseButton" type="button" class="ghost-button">Pause</button>
+      </section>
+      <section id="effectsPanel" class="effects-panel" aria-label="Aktive Power-Ups"></section>
+
+      <section class="stage">
+        <canvas id="game" width="900" height="600" aria-label="Breakout Spiel"></canvas>
+        <div id="overlay" class="overlay hidden" role="status" aria-live="polite">
+          <h1 id="overlayTitle">Game Over</h1>
+          <p id="overlayText">Drücke Enter oder den Button, um neu zu starten.</p>
+          <button id="restartButton" type="button">Neu starten</button>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
