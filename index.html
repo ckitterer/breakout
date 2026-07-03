@@ -8,24 +8,35 @@
   <body>
     <main class="shell">
       <aside class="sidebar">
+        <section class="panel intro-panel" aria-label="Spielinfo">
+          <p class="eyebrow">Arcade Prototype</p>
+          <h1>Breakout</h1>
+          <p class="intro-copy">
+            Direktes Paddle-Steering, Power-Ups, mehrere Level und ein Fokus auf praezise Maussteuerung.
+          </p>
+        </section>
+
         <section class="hud" aria-label="Spielstatus">
-          <div>
+          <div class="stat-card">
             <span class="label">Punkte</span>
             <strong id="score">0</strong>
           </div>
-          <div>
+          <div class="stat-card">
             <span class="label">Leben</span>
             <strong id="lives">3</strong>
           </div>
-          <div>
+          <div class="stat-card">
             <span class="label">Level</span>
             <strong id="level">1</strong>
           </div>
-          <div>
+          <div class="stat-card">
             <span class="label">Highscore</span>
             <strong id="highScore">0</strong>
           </div>
-          <div class="hint">Steuerung: Pfeiltasten, A/D, Maus oder Touch</div>
+          <div class="hint-card">
+            <span class="label">Steuerung</span>
+            <p class="hint">Pfeiltasten, A/D, Maus oder Touch. Ballstart per Klick auf das Paddle.</p>
+          </div>
           <button id="pauseButton" type="button" class="ghost-button">Pause</button>
         </section>
         <section id="effectsPanel" class="effects-panel" aria-label="Aktive Power-Ups"></section>

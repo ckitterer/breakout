@@ -1,7 +1,28 @@
 import "./style.css";
+import {
+  COLORS,
+  DEFAULT_BALL_RADIUS,
+  FIXED_STEP_MS,
+  GIANT_BALL_RADIUS,
+  LASER_COOLDOWN_MS,
+  MAX_FRAME_MS,
+  MAX_LEVELS,
+  MAX_STEPS_PER_FRAME,
+  STORAGE_KEY,
+} from "./game/config";
+import { powerUpCatalog } from "./game/powerups";
+import type {
+  Ball,
+  Brick,
+  EffectState,
+  GameState,
+  LaserBolt,
+  PowerUpType,
+  TimedEffectType,
+} from "./game/types";
 
 const canvas = document.getElementById("game") as HTMLCanvasElement;
-const stage = canvas.closest(".stage") as HTMLElement | null;
+const stageCandidate = canvas.closest(".stage") as HTMLElement | null;
 const scoreEl = document.getElementById("score") as HTMLElement;
 const livesEl = document.getElementById("lives") as HTMLElement;
 const levelEl = document.getElementById("level") as HTMLElement;
@@ -15,7 +36,7 @@ const pauseButton = document.getElementById("pauseButton") as HTMLButtonElement;
 
 if (
   !(canvas instanceof HTMLCanvasElement) ||
-  !(stage instanceof HTMLElement) ||
+  !(stageCandidate instanceof HTMLElement) ||
   !scoreEl ||
   !livesEl ||
   !levelEl ||
@@ -30,6 +51,8 @@ if (
   throw new Error("Required game elements are missing");
 }
 
+const stage = stageCandidate;
+
 const rawCtx = canvas.getContext("2d");
 if (!rawCtx) {
   throw new Error("Canvas context not available");
@@ -39,148 +62,7 @@ const ctx: CanvasRenderingContext2D = rawCtx;
 
 const W = canvas.width;
 const H = canvas.height;
-const STORAGE_KEY = "breakout.highScore";
-const MAX_LEVELS = 8;
-const FIXED_STEP_MS = 1000 / 60;
-const MAX_FRAME_MS = 40;
-const MAX_STEPS_PER_FRAME = 2;
-const DEFAULT_BALL_RADIUS = 8;
-const GIANT_BALL_RADIUS = 12;
-const LASER_COOLDOWN_MS = 180;
 const SHIELD_Y = H - 16;
-
-// Centralized render colors for the canvas game objects.
-const COLORS = {
-  wall: "rgba(148, 163, 184, 0.3)",
-  paddle: "#7dd3fc",
-  paddleEdge: "#e2e8f0",
-  ball: "#f8fafc",
-  ballGlow: "rgba(248, 250, 252, 0.25)",
-  shield: "#34d399",
-  laser: "#f43f5e",
-};
-
-type GamePhase = "title" | "playing" | "paused" | "levelComplete" | "gameover" | "win";
-type InputMode = "mouse" | "keyboard";
-type PowerUpType =
-  | "wide"
-  | "slow"
-  | "life"
-  | "multi"
-  | "laser"
-  | "shield"
-  | "sticky"
-  | "piercing"
-  | "giant"
-  | "score"
-  | "slowDrops";
-type TimedEffectType =
-  | "wide"
-  | "slow"
-  | "laser"
-  | "sticky"
-  | "piercing"
-  | "giant"
-  | "score"
-  | "slowDrops";
-
-type Brick = {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  hits: number;
-  maxHits: number;
-  color: string;
-};
-
-type PowerUpDrop = {
-  x: number;
-  y: number;
-  size: number;
-  vy: number;
-  type: PowerUpType;
-};
-
-type Ball = {
-  x: number;
-  y: number;
-  prevX: number;
-  prevY: number;
-  vx: number;
-  vy: number;
-  radius: number;
-  attached: boolean;
-  attachOffsetX: number;
-};
-
-type LaserBolt = {
-  x: number;
-  y: number;
-  vy: number;
-};
-
-type EffectState = {
-  wideUntil: number;
-  slowUntil: number;
-  laserUntil: number;
-  stickyUntil: number;
-  piercingUntil: number;
-  giantUntil: number;
-  scoreUntil: number;
-  slowDropsUntil: number;
-  shieldHits: number;
-  wideActive: boolean;
-  slowActive: boolean;
-  laserActive: boolean;
-  stickyActive: boolean;
-  piercingActive: boolean;
-  giantActive: boolean;
-  scoreActive: boolean;
-  slowDropsActive: boolean;
-  lastLaserShotAt: number;
-};
-
-type GameState = {
-  phase: GamePhase;
-  score: number;
-  highScore: number;
-  lives: number;
-  level: number;
-  bricksRemaining: number;
-  inputMode: InputMode;
-  keys: {
-    left: boolean;
-    right: boolean;
-  };
-  powerUps: PowerUpDrop[];
-  effects: EffectState;
-  lastTime: number;
-  pointerInsideStage: boolean;
-};
-
-type PowerUpConfig = {
-  label: string;
-  color: string;
-  name: string;
-  timed: boolean;
-  durationMs?: number;
-};
-
-// Catalog for all collectible power-ups, including newly added ones.
-const powerUpCatalog: Record<PowerUpType, PowerUpConfig> = {
-  wide: { label: "W", color: "#7dd3fc", name: "Paddle breiter", timed: true, durationMs: 12000 },
-  slow: { label: "S", color: "#a78bfa", name: "Ball langsamer", timed: true, durationMs: 10000 },
-  life: { label: "+1", color: "#34d399", name: "Extra Leben", timed: false },
-  multi: { label: "MB", color: "#f59e0b", name: "Multi-Ball", timed: false },
-  laser: { label: "L", color: "#fb7185", name: "Laser-Paddle", timed: true, durationMs: 12000 },
-  shield: { label: "SH", color: "#10b981", name: "Shield", timed: false },
-  sticky: { label: "ST", color: "#22d3ee", name: "Sticky Paddle", timed: true, durationMs: 12000 },
-  piercing: { label: "P", color: "#f97316", name: "Piercing Ball", timed: true, durationMs: 10000 },
-  giant: { label: "GB", color: "#fde047", name: "Groesserer Ball", timed: true, durationMs: 12000 },
-  score: { label: "x2", color: "#c084fc", name: "Score Multiplikator", timed: true, durationMs: 14000 },
-  slowDrops: { label: "SD", color: "#93c5fd", name: "Langsame Drops", timed: true, durationMs: 12000 },
-};
 
 const state: GameState = {
   phase: "title",
