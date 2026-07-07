@@ -10,7 +10,10 @@ import {
   MAX_STEPS_PER_FRAME,
   STORAGE_KEY,
 } from "./game/config";
+import { createComboState, expireCombo, registerComboHit, resetCombo } from "./game/combo";
+import { createMissionForLevel, getMissionProgressLabel, recordMissionProgress } from "./game/missions";
 import { powerUpCatalog } from "./game/powerups";
+import { applyUpgrade, chooseUpgradeOptions, createRunState } from "./game/upgrades";
 import type {
   Ball,
   Brick,
@@ -18,6 +21,7 @@ import type {
   GameState,
   LeaderboardEntry,
   LaserBolt,
+  MissionKind,
   PowerUpType,
   TimedEffectType,
 } from "./game/types";
@@ -28,6 +32,15 @@ const scoreEl = document.getElementById("score") as HTMLElement;
 const livesEl = document.getElementById("lives") as HTMLElement;
 const levelEl = document.getElementById("level") as HTMLElement;
 const highScoreEl = document.getElementById("highScore") as HTMLElement;
+const comboCountEl = document.getElementById("comboCount") as HTMLElement;
+const comboMultiplierEl = document.getElementById("comboMultiplier") as HTMLElement;
+const bestComboEl = document.getElementById("bestCombo") as HTMLElement;
+const comboTimerEl = document.getElementById("comboTimer") as HTMLElement;
+const missionTitleEl = document.getElementById("missionTitle") as HTMLElement;
+const missionDescriptionEl = document.getElementById("missionDescription") as HTMLElement;
+const missionRewardEl = document.getElementById("missionReward") as HTMLElement;
+const missionProgressEl = document.getElementById("missionProgress") as HTMLElement;
+const missionProgressBar = document.getElementById("missionProgressBar") as HTMLDivElement;
 const effectsPanel = document.getElementById("effectsPanel") as HTMLDivElement;
 const leaderboardList = document.getElementById("leaderboardList") as HTMLOListElement;
 const scorePopLayer = document.getElementById("scorePopLayer") as HTMLDivElement;
@@ -37,6 +50,7 @@ const overlayText = document.getElementById("overlayText") as HTMLParagraphEleme
 const scoreSubmitForm = document.getElementById("scoreSubmitForm") as HTMLFormElement;
 const playerNameInput = document.getElementById("playerName") as HTMLInputElement;
 const scoreSubmitHint = document.getElementById("scoreSubmitHint") as HTMLParagraphElement;
+const upgradeChoices = document.getElementById("upgradeChoices") as HTMLDivElement;
 const actionButton = document.getElementById("restartButton") as HTMLButtonElement;
 const pauseButton = document.getElementById("pauseButton") as HTMLButtonElement;
 
@@ -47,6 +61,15 @@ if (
   !livesEl ||
   !levelEl ||
   !highScoreEl ||
+  !comboCountEl ||
+  !comboMultiplierEl ||
+  !bestComboEl ||
+  !comboTimerEl ||
+  !missionTitleEl ||
+  !missionDescriptionEl ||
+  !missionRewardEl ||
+  !missionProgressEl ||
+  !missionProgressBar ||
   !effectsPanel ||
   !leaderboardList ||
   !scorePopLayer ||
@@ -56,6 +79,7 @@ if (
   !scoreSubmitForm ||
   !playerNameInput ||
   !scoreSubmitHint ||
+  !upgradeChoices ||
   !actionButton ||
   !pauseButton
 ) {
@@ -83,6 +107,11 @@ const LEVEL_CLEAR_BONUS = 50;
 const LEADERBOARD_STORAGE_KEY = "breakout.leaderboard";
 const LAST_PLAYER_NAME_KEY = "breakout.lastPlayerName";
 const MAX_LEADERBOARD_ENTRIES = 10;
+const REGEN_BRICK_INTERVAL_MS = 6500;
+const REGEN_BRICK_START_LEVEL = 3;
+const GOLD_SCORE_MULTIPLIER = 3;
+const EXPLOSION_NEIGHBOR_DAMAGE = 1;
+const ELITE_LEVEL_INTERVAL = 3;
 const backgroundGradient = ctx.createLinearGradient(0, 0, 0, H);
 backgroundGradient.addColorStop(0, "#0b1328");
 backgroundGradient.addColorStop(1, "#050814");
@@ -93,6 +122,7 @@ const state: GameState = {
   highScore: loadHighScore(),
   lives: 3,
   level: 1,
+  eliteLevel: false,
   bricksRemaining: 0,
   inputMode: "mouse",
   keys: {
@@ -100,6 +130,9 @@ const state: GameState = {
     right: false,
   },
   powerUps: [],
+  combo: createComboState(),
+  mission: createMissionForLevel(1),
+  run: createRunState(),
   effects: {
     wideUntil: 0,
     slowUntil: 0,
@@ -144,6 +177,8 @@ let frameAccumulator = 0;
 let cursorHidden = false;
 let lastEffectsPanelSignature = "";
 let lastEffectsPanelUpdateAt = -Infinity;
+let lastComboSignature = "";
+let lastMissionSignature = "";
 let pendingLeaderboardScore: number | null = null;
 
 /**
@@ -377,7 +412,13 @@ function getBallSpeedFactor(): number {
 
 /** Returns the currently active score multiplier. */
 function getScoreMultiplier(): number {
-  return state.effects.scoreActive ? SCORE_POWER_UP_MULTIPLIER : 1;
+  return (state.effects.scoreActive ? SCORE_POWER_UP_MULTIPLIER : 1) * getActiveComboMultiplier();
+}
+
+/** Returns the visible combo multiplier including run upgrades. */
+function getActiveComboMultiplier(): number {
+  const upgradeBonus = state.combo.count >= 2 ? state.run.modifiers.comboScoreBonus : 0;
+  return state.combo.multiplier + upgradeBonus;
 }
 
 /** Rewards repeated brick hits during one ball flight without letting scores explode. */
@@ -402,11 +443,92 @@ function setHighScore(score: number): void {
 function syncHud(): void {
   scoreEl.textContent = String(state.score);
   livesEl.textContent = String(state.lives);
-  levelEl.textContent = String(state.level);
+  levelEl.textContent = state.eliteLevel ? `${state.level} Elite` : String(state.level);
   highScoreEl.textContent = String(state.highScore);
   pauseButton.textContent = state.phase === "paused" ? "Weiter" : "Pause";
   pauseButton.disabled = !(state.phase === "playing" || state.phase === "paused");
+  syncComboHud(performance.now());
+  syncMissionHud();
   syncStageCursor();
+}
+
+/** Updates the visible combo state without touching the DOM when nothing changed. */
+function syncComboHud(now: number): void {
+  const remainingMs = Math.max(0, state.combo.expiresAt - now);
+  const timerLabel = state.combo.count > 0 ? `${(remainingMs / 1000).toFixed(1)} s` : "bereit";
+  const activeMultiplier = getActiveComboMultiplier();
+  const signature = `${state.combo.count}|${state.combo.best}|${activeMultiplier.toFixed(1)}|${timerLabel}`;
+  if (signature === lastComboSignature) return;
+
+  comboCountEl.textContent = String(state.combo.count);
+  comboMultiplierEl.textContent = `x${activeMultiplier.toFixed(1)}`;
+  bestComboEl.textContent = String(state.combo.best);
+  comboTimerEl.textContent = timerLabel;
+  comboCountEl.closest(".combo-card")?.classList.toggle("combo-card--active", state.combo.count >= 2);
+  bestComboEl.closest(".combo-card")?.classList.toggle("combo-card--active", state.combo.count >= 5);
+  lastComboSignature = signature;
+}
+
+/** Registers a brick hit for the run combo and shows a small reward cue at stronger thresholds. */
+function registerCombo(now: number, x: number, y: number): number {
+  state.combo = registerComboHit(state.combo, now);
+  syncComboHud(now);
+  advanceMission("combo", state.combo.count, x, y, now);
+
+  if (state.combo.count >= 3 && state.combo.count % 3 === 0) {
+    spawnFloatingScoreText(x, y - 16, 0, now, `${state.combo.count} Combo`);
+  }
+
+  return state.combo.multiplier;
+}
+
+/** Clears the active combo but keeps the best-combo record for the current run. */
+function breakCombo(): void {
+  if (state.combo.count === 0) return;
+  state.combo = resetCombo(state.combo);
+  syncComboHud(performance.now());
+}
+
+/** Refreshes the level mission panel only when the visible mission state has changed. */
+function syncMissionHud(): void {
+  const progressLabel = getMissionProgressLabel(state.mission);
+  const progressRatio = Math.min(1, state.mission.progress / state.mission.definition.target);
+  const signature = [
+    state.mission.definition.id,
+    state.mission.completed,
+    state.mission.rewarded,
+    progressLabel,
+  ].join("|");
+  if (signature === lastMissionSignature) return;
+
+  missionTitleEl.textContent = state.mission.completed ? "Mission geschafft" : state.mission.definition.title;
+  missionDescriptionEl.textContent = state.mission.definition.description;
+  const missionReward = Math.round(state.mission.definition.rewardScore * state.run.modifiers.missionRewardMultiplier);
+  missionRewardEl.textContent = state.mission.rewarded ? "erledigt" : `+${missionReward}`;
+  missionProgressEl.textContent = progressLabel;
+  missionProgressBar.style.width = `${progressRatio * 100}%`;
+  missionProgressBar.classList.toggle("mission-progress-bar--complete", state.mission.completed);
+  lastMissionSignature = signature;
+}
+
+/** Records mission progress and pays the reward once the current objective is complete. */
+function advanceMission(kind: MissionKind, value = 1, x = W / 2, y = H / 2, now = performance.now()): void {
+  const completedNow = recordMissionProgress(state.mission, kind, value);
+  if (!completedNow) {
+    syncMissionHud();
+    return;
+  }
+
+  if (!state.mission.rewarded) {
+    const reward = Math.round(state.mission.definition.rewardScore * state.run.modifiers.missionRewardMultiplier);
+    state.score += reward;
+    state.mission.rewarded = true;
+    setHighScore(state.score);
+    spawnFloatingScoreText(x, y, reward, now, "Mission +".concat(String(reward)));
+    playSound("power");
+  }
+
+  syncHud();
 }
 
 /**
@@ -517,15 +639,18 @@ function syncEffectsPanel(now: number): void {
 /** Populates and reveals the overlay used for non-play states. */
 function setOverlay(title: string, text: string, buttonText: string): void {
   hideLeaderboardSubmit();
+  hideUpgradeChoices();
   overlayTitle.textContent = title;
   overlayText.textContent = text;
   actionButton.textContent = buttonText;
+  actionButton.classList.remove("hidden");
   overlay.classList.remove("hidden");
 }
 
 /** Hides the overlay so the canvas becomes fully playable. */
 function hideOverlay(): void {
   hideLeaderboardSubmit();
+  hideUpgradeChoices();
   overlay.classList.add("hidden");
 }
 
@@ -550,6 +675,54 @@ function showLeaderboardSubmitIfQualified(): void {
   });
 }
 
+/** Clears the between-level upgrade card area. */
+function hideUpgradeChoices(): void {
+  state.run.pendingUpgradeOptions = [];
+  upgradeChoices.replaceChildren();
+  upgradeChoices.classList.add("hidden");
+  actionButton.classList.remove("hidden");
+}
+
+/** Shows three run upgrades and waits for the player to pick one before the next level starts. */
+function showUpgradeChoices(): void {
+  state.phase = "upgrade";
+  state.run.pendingUpgradeOptions = chooseUpgradeOptions(
+    state.level,
+    state.run.selectedUpgradeIds,
+    state.eliteLevel ? 4 : 3,
+  );
+  overlayTitle.textContent = "Upgrade waehlen";
+  overlayText.textContent = state.eliteLevel
+    ? "Elite-Level geschafft. Waehle eine staerkere Auswahl fuer den weiteren Run."
+    : state.mission.completed
+      ? "Mission geschafft. Waehle einen Bonus fuer den weiteren Run."
+      : "Level geschafft. Waehle einen Bonus fuer den weiteren Run.";
+  actionButton.classList.add("hidden");
+  upgradeChoices.replaceChildren();
+  upgradeChoices.classList.remove("hidden");
+
+  for (const upgrade of state.run.pendingUpgradeOptions) {
+    const card = document.createElement("button");
+    const rarity = document.createElement("span");
+    const title = document.createElement("strong");
+    const description = document.createElement("span");
+
+    card.type = "button";
+    card.className = `upgrade-card upgrade-card--${upgrade.rarity}`;
+    card.dataset.upgradeId = upgrade.id;
+    rarity.className = "upgrade-rarity";
+    rarity.textContent = upgrade.rarity;
+    title.textContent = upgrade.title;
+    description.textContent = upgrade.description;
+
+    card.append(rarity, title, description);
+    upgradeChoices.append(card);
+  }
+
+  overlay.classList.remove("hidden");
+  syncHud();
+}
+
 /** Keeps the paddle inside the visible arena bounds. */
 function clampPaddle(): void {
   paddle.x = clamp(paddle.x, 18, W - paddle.width - 18);
@@ -570,7 +743,7 @@ function syncPaddleWidth(now: number): void {
 
   const previousWidth = paddle.width;
   state.effects.wideActive = wideActive;
-  paddle.width = paddle.baseWidth * (wideActive ? 1.45 : 1);
+  paddle.width = paddle.baseWidth * state.run.modifiers.paddleWidthMultiplier * (wideActive ? 1.45 : 1);
   paddle.x += (previousWidth - paddle.width) / 2;
   clampPaddle();
 }
@@ -693,9 +866,50 @@ function resetPowerUps(): void {
   state.effects.scoreActive = false;
   state.effects.slowDropsActive = false;
   state.effects.lastLaserShotAt = 0;
-  paddle.width = paddle.baseWidth;
+  paddle.width = paddle.baseWidth * state.run.modifiers.paddleWidthMultiplier;
   paddle.x = (W - paddle.width) / 2;
   clampPaddle();
+}
+
+/** Creates one brick with all gameplay metadata attached. */
+function createBrick(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  hits: number,
+  color: string,
+  type: Brick["type"] = hits > 1 ? "hard" : "normal",
+): Brick {
+  return {
+    x,
+    y,
+    width,
+    height,
+    hits,
+    maxHits: hits,
+    color,
+    type,
+    lastRegenAt: performance.now(),
+  };
+}
+
+/** Chooses rare brick behavior based on level and row position. */
+function chooseBrickType(levelNumber: number, row: number, hits: number): Brick["type"] {
+  if (levelNumber >= 2 && row > 0 && Math.random() < 0.08) return "explosive";
+  if (levelNumber >= 2 && Math.random() < 0.05) return "gold";
+  if (levelNumber >= REGEN_BRICK_START_LEVEL && row < 3 && Math.random() < 0.06) return "regen";
+  return hits > 1 ? "hard" : "normal";
+}
+
+function getBrickColor(type: Brick["type"], fallbackColor: string): string {
+  return type === "explosive"
+    ? "#fb923c"
+    : type === "gold"
+      ? "#facc15"
+      : type === "regen"
+        ? "#34d399"
+        : fallbackColor;
 }
 
 /** Fallback brick grid used if a generated pattern would otherwise be empty. */
@@ -711,22 +925,78 @@ function buildFallbackLevel(
 ): void {
   for (let row = 0; row < rows; row += 1) {
     for (let col = 0; col < cols; col += 1) {
-      bricks.push({
-        x: sideOffset + col * (brickWidth + gap),
-        y: topOffset + row * (brickHeight + gap),
-        width: brickWidth,
-        height: brickHeight,
-        hits: 1,
-        maxHits: 1,
-        color: palette[row % palette.length],
-      });
+      bricks.push(
+        createBrick(
+          sideOffset + col * (brickWidth + gap),
+          topOffset + row * (brickHeight + gap),
+          brickWidth,
+          brickHeight,
+          1,
+          palette[row % palette.length],
+        ),
+      );
     }
   }
+}
+
+/** Builds the recurring elite "Sprengkammer" layout around clustered special bricks. */
+function buildEliteLevel(levelNumber: number): void {
+  bricks.length = 0;
+
+  const rows = 7;
+  const cols = 11;
+  const topOffset = 66;
+  const sideOffset = 34;
+  const gap = 8;
+  const brickHeight = 22;
+  const brickWidth = (W - sideOffset * 2 - gap * (cols - 1)) / cols;
+  const palette = ["#fb7185", "#f97316", "#facc15", "#22c55e", "#38bdf8", "#818cf8", "#f472b6"];
+
+  for (let row = 0; row < rows; row += 1) {
+    for (let col = 0; col < cols; col += 1) {
+      const center = Math.floor(cols / 2);
+      const nearCenter = Math.abs(col - center) <= 1;
+      const chamberGap = row > 1 && row < 5 && Math.abs(col - center) === 3;
+      if (chamberGap) continue;
+
+      let type: Brick["type"] = "normal";
+      if ((row === 2 || row === 4) && (nearCenter || col === 1 || col === cols - 2)) {
+        type = "explosive";
+      } else if ((row === 1 || row === 5) && (col === center - 2 || col === center + 2)) {
+        type = "gold";
+      } else if (row <= 1 && col % 3 === levelNumber % 3) {
+        type = "regen";
+      } else if (row >= 4 && Math.random() < 0.32) {
+        type = "hard";
+      }
+
+      const hits = type === "gold" || type === "explosive" ? 1 : type === "hard" || type === "regen" ? 2 : 1;
+      bricks.push(
+        createBrick(
+          sideOffset + col * (brickWidth + gap),
+          topOffset + row * (brickHeight + gap),
+          brickWidth,
+          brickHeight,
+          hits,
+          getBrickColor(type, palette[row % palette.length]),
+          type,
+        ),
+      );
+    }
+  }
+
+  state.bricksRemaining = bricks.length;
 }
 
 /** Generates the brick layout for the current level. */
 function buildLevel(levelNumber: number): void {
   bricks.length = 0;
+  state.eliteLevel = levelNumber > 0 && levelNumber % ELITE_LEVEL_INTERVAL === 0;
+
+  if (state.eliteLevel) {
+    buildEliteLevel(levelNumber);
+    return;
+  }
 
   const rows = 5 + Math.min(2, Math.floor((levelNumber - 1) / 2));
   const cols = 10 + (levelNumber % 2);
@@ -755,16 +1025,21 @@ function buildLevel(levelNumber: number): void {
 
       const hardChance = Math.min(0.12 + levelNumber * 0.06, 0.42);
       const hits = Math.random() < hardChance && row < rows - 1 ? 2 : 1;
+      const type = chooseBrickType(levelNumber, row, hits);
+      const brickHits = type === "gold" ? 1 : hits;
+      const brickColor = getBrickColor(type, palette[row % palette.length]);
 
-      bricks.push({
-        x: sideOffset + col * (brickWidth + gap),
-        y: topOffset + row * (brickHeight + gap),
-        width: brickWidth,
-        height: brickHeight,
-        hits,
-        maxHits: hits,
-        color: palette[row % palette.length],
-      });
+      bricks.push(
+        createBrick(
+          sideOffset + col * (brickWidth + gap),
+          topOffset + row * (brickHeight + gap),
+          brickWidth,
+          brickHeight,
+          brickHits,
+          brickColor,
+          type,
+        ),
+      );
     }
   }
 
@@ -778,6 +1053,7 @@ function buildLevel(levelNumber: number): void {
 /** Resets transient round state while preserving run-level progress such as score and level. */
 function resetRoundState(): void {
   resetPowerUps();
+  state.effects.shieldHits = state.run.modifiers.startingShieldHits;
   paddle.x = (W - paddle.width) / 2;
   clampPaddle();
   resetBallsOnPaddle();
@@ -789,6 +1065,10 @@ function startNewGame(): void {
   state.score = 0;
   state.lives = 3;
   state.level = 1;
+  state.combo = createComboState();
+  state.run = createRunState();
+  state.mission = createMissionForLevel(state.level);
+  lastMissionSignature = "";
   setHighScore(state.score);
   buildLevel(state.level);
   resetRoundState();
@@ -800,9 +1080,15 @@ function startNewGame(): void {
 function startLevel(levelNumber: number): void {
   state.phase = "playing";
   state.level = levelNumber;
+  breakCombo();
+  state.mission = createMissionForLevel(state.level);
+  lastMissionSignature = "";
   buildLevel(state.level);
   resetRoundState();
   hideOverlay();
+  if (state.eliteLevel) {
+    spawnFloatingScoreText(W / 2, 58, 0, performance.now(), "Elite: Sprengkammer");
+  }
   syncHud();
 }
 
@@ -835,12 +1121,7 @@ function showTitleScreen(): void {
 
 /** Shows the between-level overlay. */
 function showLevelComplete(): void {
-  state.phase = "levelComplete";
-  setOverlay(
-    "Level geschafft",
-    "Das naechste Level ist bereit. Der Ball startet wieder erst per Mausklick auf dem Paddle.",
-    "Naechstes Level",
-  );
+  showUpgradeChoices();
   syncHud();
   playSound("level");
 }
@@ -883,6 +1164,10 @@ function proceedFromOverlay(): void {
     return;
   }
 
+  if (state.phase === "upgrade") {
+    return;
+  }
+
   if (state.phase === "paused") {
     resumeGame();
   }
@@ -909,13 +1194,30 @@ function drawBricks(): void {
     if (brick.hits <= 0) continue;
 
     const lifeRatio = brick.hits / brick.maxHits;
-    const activeColor = brick.maxHits > 1 && brick.hits === 1 ? "#93c5fd" : brick.color;
+    const activeColor = brick.type === "hard" && brick.hits === 1 ? "#93c5fd" : brick.color;
 
     ctx.fillStyle = activeColor;
     ctx.fillRect(brick.x, brick.y, brick.width, brick.height);
 
     ctx.fillStyle = "rgba(255,255,255,0.16)";
     ctx.fillRect(brick.x + 3, brick.y + 3, brick.width - 6, 3);
+
+    if (brick.type === "explosive") {
+      ctx.fillStyle = "rgba(8, 16, 29, 0.82)";
+      ctx.font = "800 12px ui-sans-serif, system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("!", brick.x + brick.width / 2, brick.y + brick.height / 2 + 1);
+    } else if (brick.type === "gold") {
+      ctx.fillStyle = "rgba(8, 16, 29, 0.65)";
+      ctx.fillRect(brick.x + brick.width * 0.18, brick.y + brick.height / 2 - 2, brick.width * 0.64, 4);
+    } else if (brick.type === "regen") {
+      ctx.strokeStyle = "rgba(236, 253, 245, 0.88)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(brick.x + brick.width / 2, brick.y + brick.height / 2, 5, 0, Math.PI * 1.7);
+      ctx.stroke();
+    }
 
     if (lifeRatio < 1) {
       ctx.fillStyle = "rgba(255,255,255,0.2)";
@@ -1051,30 +1353,92 @@ function reflectBallFromRect(
   }
 }
 
-/** Applies score, damage and power-up spawn logic for a brick hit. */
-function damageBrick(brick: Brick, now: number, hitX: number, hitY: number, flightMultiplier = 1): void {
+/** Finds alive bricks close enough to be affected by an explosion brick. */
+function getExplosionNeighbors(source: Brick): Brick[] {
+  const radius = Math.max(source.width, source.height) * 1.65 * state.run.modifiers.explosionRadiusMultiplier;
+  const centerX = source.x + source.width / 2;
+  const centerY = source.y + source.height / 2;
+
+  return bricks.filter((brick) => {
+    if (brick === source || brick.hits <= 0) return false;
+    const brickCenterX = brick.x + brick.width / 2;
+    const brickCenterY = brick.y + brick.height / 2;
+    return Math.hypot(brickCenterX - centerX, brickCenterY - centerY) <= radius;
+  });
+}
+
+/**
+ * Applies score, damage and power-up spawn logic for a brick hit.
+ * Chain damage skips combo registration so explosion bricks cannot inflate combo counts unfairly.
+ */
+function damageBrick(
+  brick: Brick,
+  now: number,
+  hitX: number,
+  hitY: number,
+  flightMultiplier = 1,
+  isChainDamage = false,
+): void {
+  if (brick.hits <= 0) return;
+
   brick.hits -= 1;
   playSound(brick.hits > 0 ? "hard" : "brick");
 
+  const comboMultiplier = isChainDamage ? state.combo.multiplier : registerCombo(now, hitX, hitY);
   const multiplier = getScoreMultiplier() * flightMultiplier;
   let points = 0;
   if (brick.hits <= 0) {
     state.bricksRemaining -= 1;
-    points = Math.round(brick.maxHits * 10 * multiplier);
+    const typeMultiplier =
+      brick.type === "gold" ? GOLD_SCORE_MULTIPLIER + state.run.modifiers.goldScoreMultiplierBonus : 1;
+    points = Math.round(brick.maxHits * 10 * multiplier * typeMultiplier);
     state.score += points;
     maybeSpawnPowerUp(brick);
+    advanceMission("bricks", 1, hitX, hitY, now);
+
+    if (brick.type === "gold") {
+      advanceMission("goldBricks", 1, hitX, hitY, now);
+    }
+
+    if (brick.type === "explosive" || brick.type === "gold" || brick.type === "regen") {
+      advanceMission("specialBricks", 1, hitX, hitY, now);
+    }
+
+    if (brick.type === "explosive" && !isChainDamage) {
+      triggerExplosionBrick(brick, now);
+    }
   } else {
     points = Math.round(5 * multiplier);
     state.score += points;
+    if (brick.type === "regen") {
+      brick.lastRegenAt = now;
+    }
   }
 
   setHighScore(state.score);
-  spawnFloatingScoreText(hitX, hitY, points, now);
+  spawnFloatingScoreText(hitX, hitY, points, now, comboMultiplier > 1 ? `+${points} x${comboMultiplier.toFixed(1)}` : undefined);
   syncHud();
   syncEffectsPanel(now);
 
   if (state.bricksRemaining <= 0) {
     handleLevelClear();
+  }
+}
+
+/** Damages nearby bricks once when an explosive brick is destroyed. */
+function triggerExplosionBrick(source: Brick, now: number): void {
+  playSound("laser");
+  spawnFloatingScoreText(source.x + source.width / 2, source.y, 0, now, "BOOM");
+
+  for (const neighbor of getExplosionNeighbors(source)) {
+    damageBrick(
+      neighbor,
+      now,
+      neighbor.x + neighbor.width / 2,
+      neighbor.y + neighbor.height / 2,
+      EXPLOSION_NEIGHBOR_DAMAGE,
+      true,
+    );
   }
 }
 
@@ -1105,7 +1469,8 @@ function collideBallWithBricks(ball: Ball, now: number): void {
 
 /** Randomly spawns a power-up from a destroyed brick. */
 function maybeSpawnPowerUp(brick: Brick): void {
-  if (Math.random() > 0.3) return;
+  const dropChance = Math.min(0.75, 0.3 + state.run.modifiers.powerUpDropChanceBonus);
+  if (Math.random() > dropChance) return;
 
   const pool: Array<{ type: PowerUpType; weight: number }> = [
     { type: "wide", weight: 0.18 },
@@ -1143,10 +1508,14 @@ function maybeSpawnPowerUp(brick: Brick): void {
 
 /** Advances to the next level or finishes the run when the final level is cleared. */
 function handleLevelClear(): void {
-  const bonus = state.lives * LEVEL_LIFE_BONUS + state.level * LEVEL_CLEAR_BONUS;
+  const bonus = Math.round(
+    (state.lives * LEVEL_LIFE_BONUS + state.level * LEVEL_CLEAR_BONUS) *
+      state.run.modifiers.levelClearBonusMultiplier,
+  );
   state.score += bonus;
   setHighScore(state.score);
   spawnFloatingScoreText(W / 2, H / 2, bonus, performance.now());
+  breakCombo();
   syncHud();
 
   if (state.level >= MAX_LEVELS) {
@@ -1155,6 +1524,18 @@ function handleLevelClear(): void {
   }
 
   showLevelComplete();
+}
+
+/** Lets damaged regeneration bricks recover one hit if the player leaves them alone. */
+function updateRegenerationBricks(now: number): void {
+  for (const brick of bricks) {
+    if (brick.type !== "regen" || brick.hits <= 0 || brick.hits >= brick.maxHits) continue;
+    if (now - brick.lastRegenAt < REGEN_BRICK_INTERVAL_MS) continue;
+
+    brick.hits += 1;
+    brick.lastRegenAt = now;
+    spawnFloatingScoreText(brick.x + brick.width / 2, brick.y, 0, now, "Regen");
+  }
 }
 
 /** Updates paddle movement for keyboard mode. Mouse mode sets the paddle directly in pointer events. */
@@ -1269,6 +1650,7 @@ function updateBalls(now: number): void {
 
   if (balls.length === 0) {
     state.lives -= 1;
+    breakCombo();
     syncHud();
 
     if (state.lives <= 0) {
@@ -1284,7 +1666,7 @@ function updateBalls(now: number): void {
 /** Fires two upward laser bolts from the paddle if the cooldown allows it. */
 function fireLasers(now: number): void {
   if (!state.effects.laserActive) return;
-  if (now - state.effects.lastLaserShotAt < LASER_COOLDOWN_MS) return;
+  if (now - state.effects.lastLaserShotAt < LASER_COOLDOWN_MS * state.run.modifiers.laserCooldownMultiplier) return;
 
   lasers.push(
     { x: paddle.x + 12, y: paddle.y, vy: -620 },
@@ -1326,14 +1708,16 @@ function updateLasers(now: number): void {
 }
 
 /** Creates a floating score label near the latest impact point. */
-function spawnFloatingScoreText(x: number, y: number, points: number, now: number): void {
+function spawnFloatingScoreText(x: number, y: number, points: number, now: number, label?: string): void {
   const canvasRect = canvas.getBoundingClientRect();
   const pop = document.createElement("span");
   pop.className = "score-pop";
   const signedPoints = points > 0 ? `+${points}` : String(points);
-  pop.textContent = signedPoints;
+  pop.textContent = label ?? signedPoints;
   if (points < 0) {
     pop.classList.add("score-pop--penalty");
+  } else if (points === 0 || label?.includes("Combo")) {
+    pop.classList.add("score-pop--combo");
   }
   pop.style.left = `${(clamp(x, 28, W - 28) / W) * canvasRect.width}px`;
   pop.style.top = `${(clamp(y, 28, H - 28) / H) * canvasRect.height}px`;
@@ -1432,6 +1816,7 @@ function applyPowerUp(type: PowerUpType, now: number): void {
     state.effects.shieldHits = Math.min(3, state.effects.shieldHits + 1);
   }
 
+  advanceMission("powerups", 1, paddle.x + paddle.width / 2, paddle.y, now);
   syncTimedEffects(now);
   syncHud();
   syncEffectsPanel(now);
@@ -1441,10 +1826,13 @@ function applyPowerUp(type: PowerUpType, now: number): void {
 /** Executes one fixed simulation step. */
 function updateGame(now: number): void {
   syncTimedEffects(now);
+  state.combo = expireCombo(state.combo, now);
   updatePaddle();
   updateBalls(now);
   updateLasers(now);
   updatePowerUps(now);
+  updateRegenerationBricks(now);
+  syncComboHud(now);
 }
 
 /**
@@ -1468,6 +1856,7 @@ function loop(now?: number): void {
     frameAccumulator = Math.min(frameAccumulator, FIXED_STEP_MS);
   } else {
     frameAccumulator = 0;
+    syncComboHud(currentTime);
     for (const ball of balls) {
       if (ball.attached) {
         placeBallOnPaddle(ball);
@@ -1591,6 +1980,20 @@ function handleActionClick(): void {
   proceedFromOverlay();
 }
 
+/** Applies the selected between-level upgrade and starts the next level. */
+function handleUpgradeChoiceClick(event: MouseEvent): void {
+  const target = event.target instanceof Element ? event.target.closest<HTMLButtonElement>("[data-upgrade-id]") : null;
+  if (!target || state.phase !== "upgrade") return;
+
+  const upgradeId = target.dataset.upgradeId;
+  if (!upgradeId) return;
+
+  ensureAudio();
+  state.run = applyUpgrade(state.run, upgradeId);
+  playSound("power");
+  startLevel(state.level + 1);
+}
+
 /** Saves a qualifying run to the local Top 10 board. */
 function handleScoreSubmit(event: SubmitEvent): void {
   event.preventDefault();
@@ -1629,6 +2032,7 @@ canvas.addEventListener("pointerleave", handlePointerUp);
 actionButton.addEventListener("click", handleActionClick);
 pauseButton.addEventListener("click", togglePauseFromButton);
 scoreSubmitForm.addEventListener("submit", handleScoreSubmit);
+upgradeChoices.addEventListener("click", handleUpgradeChoiceClick);
 
 showTitleScreen();
 renderLeaderboard();

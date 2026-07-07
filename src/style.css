@@ -128,6 +128,26 @@ body {
   line-height: 1;
 }
 
+.stat-note {
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-weight: 800;
+}
+
+.combo-card {
+  position: relative;
+  overflow: hidden;
+}
+
+.combo-card--active {
+  border-color: rgba(245, 158, 11, 0.42);
+  background: linear-gradient(180deg, rgba(80, 49, 18, 0.72), rgba(14, 20, 31, 0.78));
+}
+
+.combo-card--active .stat-note {
+  color: #fbbf24;
+}
+
 .hint {
   margin: 4px 0 0;
   color: var(--muted);
@@ -172,6 +192,55 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+}
+
+.mission-wrapper {
+  gap: 9px;
+}
+
+.mission-reward {
+  color: var(--accent-warm);
+  font-size: 0.78rem;
+  font-weight: 900;
+}
+
+.mission-title {
+  color: var(--text);
+  font-size: 0.98rem;
+  line-height: 1.2;
+}
+
+.mission-description {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+  line-height: 1.35;
+}
+
+.mission-progress-track {
+  width: 100%;
+  height: 7px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(151, 173, 255, 0.12);
+}
+
+.mission-progress-bar {
+  width: 0%;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--accent), var(--accent-warm));
+  transition: width 160ms ease;
+}
+
+.mission-progress-bar--complete {
+  background: linear-gradient(90deg, #34d399, #facc15);
+}
+
+.mission-progress-text {
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 800;
 }
 
 .effects-panel {
@@ -305,6 +374,11 @@ canvas {
     0 0 18px rgba(248, 113, 113, 0.8);
 }
 
+.score-pop--combo {
+  color: #fde68a;
+  font-size: clamp(0.95rem, 2vw, 1.25rem);
+}
+
 @keyframes score-pop-rise {
   0% {
     opacity: 1;
@@ -377,8 +451,80 @@ body.game-cursor-hidden * {
   box-shadow: 0 10px 20px rgba(125, 211, 252, 0.18);
 }
 
+.overlay button.hidden {
+  display: none;
+}
+
 .overlay button:hover {
   filter: brightness(1.05);
+}
+
+.upgrade-choices {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  width: min(100%, 680px);
+}
+
+.upgrade-choices.hidden {
+  display: none;
+}
+
+.overlay .upgrade-card {
+  appearance: none;
+  display: grid;
+  gap: 8px;
+  min-height: 142px;
+  align-content: start;
+  padding: 16px 18px;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  border-radius: 12px;
+  background:
+    linear-gradient(180deg, #fff7ed, #dbeafe);
+  /* Upgrade cards are buttons, so they must override the bright default overlay button theme. */
+  color: #06101d !important;
+  cursor: pointer;
+  text-align: left;
+  box-shadow: 0 16px 34px rgba(0, 0, 0, 0.28);
+}
+
+.overlay .upgrade-card:hover {
+  border-color: rgba(6, 16, 29, 0.5);
+  filter: brightness(1.08);
+}
+
+.overlay .upgrade-card--rare {
+  background:
+    linear-gradient(180deg, #dbeafe, #f8fafc);
+}
+
+.overlay .upgrade-card--epic {
+  background:
+    linear-gradient(180deg, #fef3c7, #fff7ed);
+}
+
+.upgrade-rarity {
+  justify-self: start;
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: rgba(6, 16, 29, 0.88);
+  color: #92400e;
+  color: #fef3c7;
+  font-size: 0.68rem;
+  font-weight: 900;
+  text-transform: uppercase;
+}
+
+.upgrade-card strong {
+  color: #020617;
+  font-size: 1rem;
+  line-height: 1.2;
+}
+
+.upgrade-card span:last-child {
+  color: #1e293b;
+  font-size: 0.82rem;
+  line-height: 1.35;
 }
 
 .score-submit {
@@ -484,6 +630,10 @@ body.game-cursor-hidden * {
   }
 
   .score-submit-row {
+    grid-template-columns: 1fr;
+  }
+
+  .upgrade-choices {
     grid-template-columns: 1fr;
   }
 }

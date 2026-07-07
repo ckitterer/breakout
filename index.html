@@ -31,6 +31,16 @@
             <span class="label">Highscore</span>
             <strong id="highScore">0</strong>
           </div>
+          <div class="stat-card combo-card">
+            <span class="label">Combo</span>
+            <strong id="comboCount">0</strong>
+            <span id="comboMultiplier" class="stat-note">x1.0</span>
+          </div>
+          <div class="stat-card combo-card">
+            <span class="label">Best Combo</span>
+            <strong id="bestCombo">0</strong>
+            <span id="comboTimer" class="stat-note">bereit</span>
+          </div>
           <div class="hint-card">
             <span class="label">Steuerung</span>
             <p class="hint">Pfeiltasten, A/D, Maus oder Touch. Ballstart per Klick auf das Paddle.</p>
@@ -53,11 +63,25 @@
             </div>
             <p id="scoreSubmitHint" class="score-submit-hint"></p>
           </form>
+          <div id="upgradeChoices" class="upgrade-choices hidden" aria-label="Upgrade-Auswahl"></div>
           <button id="restartButton" type="button">Neu starten</button>
         </div>
       </section>
 
       <aside class="right-rail">
+        <section class="panel mission-wrapper" aria-label="Level Mission">
+          <div class="effects-header">
+            <span class="label">Mission</span>
+            <span id="missionReward" class="mission-reward">+0</span>
+          </div>
+          <strong id="missionTitle" class="mission-title">Bereit</strong>
+          <p id="missionDescription" class="mission-description">Starte ein Level.</p>
+          <div class="mission-progress-track" aria-hidden="true">
+            <div id="missionProgressBar" class="mission-progress-bar"></div>
+          </div>
+          <span id="missionProgress" class="mission-progress-text">0 / 0</span>
+        </section>
+
         <section class="panel effects-wrapper" aria-label="Aktive Power-Ups">
           <div class="effects-header">
             <span class="label">Power-Ups</span>

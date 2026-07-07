@@ -1,4 +1,4 @@
-export type GamePhase = "title" | "playing" | "paused" | "levelComplete" | "gameover" | "win";
+export type GamePhase = "title" | "playing" | "paused" | "levelComplete" | "upgrade" | "gameover" | "win";
 
 export type InputMode = "mouse" | "keyboard";
 
@@ -25,6 +25,8 @@ export type TimedEffectType =
   | "score"
   | "slowDrops";
 
+export type BrickType = "normal" | "hard" | "explosive" | "gold" | "regen";
+
 export type Brick = {
   x: number;
   y: number;
@@ -33,6 +35,8 @@ export type Brick = {
   hits: number;
   maxHits: number;
   color: string;
+  type: BrickType;
+  lastRegenAt: number;
 };
 
 export type PowerUpDrop = {
@@ -68,6 +72,59 @@ export type LeaderboardEntry = {
   score: number;
 };
 
+export type ComboState = {
+  count: number;
+  best: number;
+  multiplier: number;
+  expiresAt: number;
+  lastHitAt: number;
+};
+
+export type MissionKind = "bricks" | "combo" | "powerups" | "specialBricks" | "goldBricks";
+
+export type MissionDefinition = {
+  id: string;
+  title: string;
+  description: string;
+  kind: MissionKind;
+  target: number;
+  rewardScore: number;
+};
+
+export type MissionState = {
+  definition: MissionDefinition;
+  progress: number;
+  completed: boolean;
+  rewarded: boolean;
+};
+
+export type UpgradeRarity = "common" | "rare" | "epic";
+
+export type UpgradeDefinition = {
+  id: string;
+  title: string;
+  description: string;
+  rarity: UpgradeRarity;
+};
+
+export type RunModifierState = {
+  paddleWidthMultiplier: number;
+  missionRewardMultiplier: number;
+  comboScoreBonus: number;
+  powerUpDropChanceBonus: number;
+  startingShieldHits: number;
+  laserCooldownMultiplier: number;
+  levelClearBonusMultiplier: number;
+  goldScoreMultiplierBonus: number;
+  explosionRadiusMultiplier: number;
+};
+
+export type RunState = {
+  selectedUpgradeIds: string[];
+  modifiers: RunModifierState;
+  pendingUpgradeOptions: UpgradeDefinition[];
+};
+
 export type EffectState = {
   wideUntil: number;
   slowUntil: number;
@@ -95,6 +152,7 @@ export type GameState = {
   highScore: number;
   lives: number;
   level: number;
+  eliteLevel: boolean;
   bricksRemaining: number;
   inputMode: InputMode;
   keys: {
@@ -102,6 +160,9 @@ export type GameState = {
     right: boolean;
   };
   powerUps: PowerUpDrop[];
+  combo: ComboState;
+  mission: MissionState;
+  run: RunState;
   effects: EffectState;
   lastTime: number;
   pointerInsideStage: boolean;
