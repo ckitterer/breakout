@@ -53,12 +53,19 @@ export type Ball = {
   radius: number;
   attached: boolean;
   attachOffsetX: number;
+  bricksHitSincePaddle: number;
+  launchedAt: number;
 };
 
 export type LaserBolt = {
   x: number;
   y: number;
   vy: number;
+};
+
+export type LeaderboardEntry = {
+  name: string;
+  score: number;
 };
 
 export type EffectState = {

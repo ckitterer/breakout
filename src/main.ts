@@ -16,6 +16,7 @@ import type {
   Brick,
   EffectState,
   GameState,
+  LeaderboardEntry,
   LaserBolt,
   PowerUpType,
   TimedEffectType,
@@ -28,9 +29,14 @@ const livesEl = document.getElementById("lives") as HTMLElement;
 const levelEl = document.getElementById("level") as HTMLElement;
 const highScoreEl = document.getElementById("highScore") as HTMLElement;
 const effectsPanel = document.getElementById("effectsPanel") as HTMLDivElement;
+const leaderboardList = document.getElementById("leaderboardList") as HTMLOListElement;
+const scorePopLayer = document.getElementById("scorePopLayer") as HTMLDivElement;
 const overlay = document.getElementById("overlay") as HTMLDivElement;
 const overlayTitle = document.getElementById("overlayTitle") as HTMLHeadingElement;
 const overlayText = document.getElementById("overlayText") as HTMLParagraphElement;
+const scoreSubmitForm = document.getElementById("scoreSubmitForm") as HTMLFormElement;
+const playerNameInput = document.getElementById("playerName") as HTMLInputElement;
+const scoreSubmitHint = document.getElementById("scoreSubmitHint") as HTMLParagraphElement;
 const actionButton = document.getElementById("restartButton") as HTMLButtonElement;
 const pauseButton = document.getElementById("pauseButton") as HTMLButtonElement;
 
@@ -42,9 +48,14 @@ if (
   !levelEl ||
   !highScoreEl ||
   !effectsPanel ||
+  !leaderboardList ||
+  !scorePopLayer ||
   !overlay ||
   !overlayTitle ||
   !overlayText ||
+  !scoreSubmitForm ||
+  !playerNameInput ||
+  !scoreSubmitHint ||
   !actionButton ||
   !pauseButton
 ) {
@@ -63,6 +74,18 @@ const ctx: CanvasRenderingContext2D = rawCtx;
 const W = canvas.width;
 const H = canvas.height;
 const SHIELD_Y = H - 16;
+const MISSED_BRICK_PENALTY = 5;
+const MIN_PENALTY_FLIGHT_MS = 1000;
+const MAX_FLIGHT_COMBO_MULTIPLIER = 3;
+const SCORE_POWER_UP_MULTIPLIER = 1.5;
+const LEVEL_LIFE_BONUS = 100;
+const LEVEL_CLEAR_BONUS = 50;
+const LEADERBOARD_STORAGE_KEY = "breakout.leaderboard";
+const LAST_PLAYER_NAME_KEY = "breakout.lastPlayerName";
+const MAX_LEADERBOARD_ENTRIES = 10;
+const backgroundGradient = ctx.createLinearGradient(0, 0, 0, H);
+backgroundGradient.addColorStop(0, "#0b1328");
+backgroundGradient.addColorStop(1, "#050814");
 
 const state: GameState = {
   phase: "title",
@@ -113,9 +136,15 @@ const paddle = {
 const balls: Ball[] = [];
 const bricks: Brick[] = [];
 const lasers: LaserBolt[] = [];
+const leaderboard = loadLeaderboard(state.highScore);
+state.highScore = Math.max(state.highScore, leaderboard[0]?.score ?? 0);
 
 let audioContext: AudioContext | null = null;
 let frameAccumulator = 0;
+let cursorHidden = false;
+let lastEffectsPanelSignature = "";
+let lastEffectsPanelUpdateAt = -Infinity;
+let pendingLeaderboardScore: number | null = null;
 
 /**
  * Reads the saved high score from localStorage.
@@ -140,6 +169,111 @@ function saveHighScore(): void {
     window.localStorage.setItem(STORAGE_KEY, String(state.highScore));
   } catch {
     // Intentionally ignored.
+  }
+}
+
+/** Normalizes user-entered names before they reach the leaderboard. */
+function sanitizePlayerName(name: string): string {
+  const normalized = name.trim().replace(/\s+/g, " ").slice(0, 16);
+  return normalized || "Spieler";
+}
+
+/** Converts stored JSON into a sorted, bounded leaderboard. */
+function normalizeLeaderboardEntries(value: unknown): LeaderboardEntry[] {
+  if (!Array.isArray(value)) return [];
+
+  return value
+    .flatMap((entry): LeaderboardEntry[] => {
+      if (!entry || typeof entry !== "object") return [];
+      const candidate = entry as { name?: unknown; score?: unknown };
+      const score = Number(candidate.score);
+      if (!Number.isFinite(score) || score <= 0) return [];
+
+      return [
+        {
+          name: sanitizePlayerName(typeof candidate.name === "string" ? candidate.name : ""),
+          score: Math.round(score),
+        },
+      ];
+    })
+    .sort((left, right) => right.score - left.score)
+    .slice(0, MAX_LEADERBOARD_ENTRIES);
+}
+
+/** Reads the Top 10 board and migrates the old single high score when needed. */
+function loadLeaderboard(fallbackHighScore: number): LeaderboardEntry[] {
+  try {
+    const raw = window.localStorage.getItem(LEADERBOARD_STORAGE_KEY);
+    const entries = normalizeLeaderboardEntries(raw ? JSON.parse(raw) : []);
+    if (entries.length > 0) return entries;
+  } catch {
+    // Intentionally ignored.
+  }
+
+  return fallbackHighScore > 0 ? [{ name: "Alt", score: Math.round(fallbackHighScore) }] : [];
+}
+
+/** Persists the Top 10 board while keeping gameplay available if storage is unavailable. */
+function saveLeaderboard(): void {
+  try {
+    window.localStorage.setItem(LEADERBOARD_STORAGE_KEY, JSON.stringify(leaderboard));
+  } catch {
+    // Intentionally ignored.
+  }
+}
+
+/** Remembers the last entered player name locally for the next qualifying run. */
+function saveLastPlayerName(name: string): void {
+  try {
+    window.localStorage.setItem(LAST_PLAYER_NAME_KEY, name);
+  } catch {
+    // Intentionally ignored.
+  }
+}
+
+function loadLastPlayerName(): string {
+  try {
+    return window.localStorage.getItem(LAST_PLAYER_NAME_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function qualifiesForLeaderboard(score: number): boolean {
+  if (score <= 0) return false;
+  if (leaderboard.length < MAX_LEADERBOARD_ENTRIES) return true;
+
+  return score > leaderboard[leaderboard.length - 1].score;
+}
+
+function addLeaderboardEntry(name: string, score: number): void {
+  leaderboard.push({ name: sanitizePlayerName(name), score: Math.round(score) });
+  leaderboard.sort((left, right) => right.score - left.score);
+  leaderboard.splice(MAX_LEADERBOARD_ENTRIES);
+  setHighScore(leaderboard[0]?.score ?? state.highScore);
+  saveLeaderboard();
+  renderLeaderboard();
+  syncHud();
+}
+
+function renderLeaderboard(): void {
+  leaderboardList.replaceChildren();
+
+  for (let index = 0; index < MAX_LEADERBOARD_ENTRIES; index += 1) {
+    const entry = leaderboard[index];
+    const item = document.createElement("li");
+    item.className = "leaderboard-entry";
+
+    const rank = document.createElement("span");
+    const name = document.createElement("strong");
+    const score = document.createElement("span");
+
+    rank.textContent = String(index + 1).padStart(2, "0");
+    name.textContent = entry?.name ?? "-";
+    score.textContent = entry ? String(entry.score) : "-";
+
+    item.append(rank, name, score);
+    leaderboardList.append(item);
   }
 }
 
@@ -226,6 +360,8 @@ function createBall(attachOffsetX = 0): Ball {
     radius: DEFAULT_BALL_RADIUS,
     attached: true,
     attachOffsetX,
+    bricksHitSincePaddle: 0,
+    launchedAt: 0,
   };
 }
 
@@ -241,7 +377,12 @@ function getBallSpeedFactor(): number {
 
 /** Returns the currently active score multiplier. */
 function getScoreMultiplier(): number {
-  return state.effects.scoreActive ? 2 : 1;
+  return state.effects.scoreActive ? SCORE_POWER_UP_MULTIPLIER : 1;
+}
+
+/** Rewards repeated brick hits during one ball flight without letting scores explode. */
+function getFlightComboMultiplier(bricksHitSincePaddle: number): number {
+  return Math.min(1 + bricksHitSincePaddle * 0.5, MAX_FLIGHT_COMBO_MULTIPLIER);
 }
 
 /** Returns the currently active drop speed factor for falling power-ups. */
@@ -274,10 +415,12 @@ function syncHud(): void {
  */
 function syncStageCursor(): void {
   const hideCursor = state.phase === "playing" && state.pointerInsideStage;
+  if (hideCursor === cursorHidden) return;
 
   stage.classList.toggle("hide-cursor", hideCursor);
   document.documentElement.classList.toggle("game-cursor-hidden", hideCursor);
   document.body.classList.toggle("game-cursor-hidden", hideCursor);
+  cursorHidden = hideCursor;
 }
 
 /** Converts remaining milliseconds into a compact user-facing timer label. */
@@ -285,11 +428,39 @@ function formatRemainingMs(remainingMs: number): string {
   return `${Math.max(0, remainingMs / 1000).toFixed(1)} s`;
 }
 
+/** Creates a compact signature so the effects HUD only re-renders when visible content actually changes. */
+function getEffectsPanelSignature(now: number): string {
+  const timedEffects: Array<{ type: TimedEffectType; until: number }> = [
+    { type: "wide", until: state.effects.wideUntil },
+    { type: "slow", until: state.effects.slowUntil },
+    { type: "laser", until: state.effects.laserUntil },
+    { type: "sticky", until: state.effects.stickyUntil },
+    { type: "piercing", until: state.effects.piercingUntil },
+    { type: "giant", until: state.effects.giantUntil },
+    { type: "score", until: state.effects.scoreUntil },
+    { type: "slowDrops", until: state.effects.slowDropsUntil },
+  ];
+
+  const visibleTimed = timedEffects
+    .map(({ type, until }) => {
+      const remainingTenths = Math.max(0, Math.ceil((until - now) / 100));
+      return remainingTenths > 0 ? `${type}:${remainingTenths}` : "";
+    })
+    .filter(Boolean);
+
+  return [...visibleTimed, `shield:${state.effects.shieldHits}`].join("|");
+}
+
 /**
  * Renders the currently active power-ups under the main HUD.
  * Timed effects show a countdown, while stateful effects such as the shield show charges.
  */
 function syncEffectsPanel(now: number): void {
+  const signature = getEffectsPanelSignature(now);
+  if (signature === lastEffectsPanelSignature && now - lastEffectsPanelUpdateAt < 100) {
+    return;
+  }
+
   const timedEffects: Array<{ type: TimedEffectType; until: number }> = [
     { type: "wide", until: state.effects.wideUntil },
     { type: "slow", until: state.effects.slowUntil },
@@ -338,10 +509,14 @@ function syncEffectsPanel(now: number): void {
     chip.append(title, value);
     effectsPanel.append(chip);
   }
+
+  lastEffectsPanelSignature = signature;
+  lastEffectsPanelUpdateAt = now;
 }
 
 /** Populates and reveals the overlay used for non-play states. */
 function setOverlay(title: string, text: string, buttonText: string): void {
+  hideLeaderboardSubmit();
   overlayTitle.textContent = title;
   overlayText.textContent = text;
   actionButton.textContent = buttonText;
@@ -350,7 +525,29 @@ function setOverlay(title: string, text: string, buttonText: string): void {
 
 /** Hides the overlay so the canvas becomes fully playable. */
 function hideOverlay(): void {
+  hideLeaderboardSubmit();
   overlay.classList.add("hidden");
+}
+
+/** Hides and resets the optional leaderboard name form. */
+function hideLeaderboardSubmit(): void {
+  pendingLeaderboardScore = null;
+  scoreSubmitForm.classList.add("hidden");
+  scoreSubmitHint.textContent = "";
+}
+
+/** Shows the name form when the finished run belongs in the Top 10. */
+function showLeaderboardSubmitIfQualified(): void {
+  if (!qualifiesForLeaderboard(state.score)) return;
+
+  pendingLeaderboardScore = state.score;
+  scoreSubmitForm.classList.remove("hidden");
+  playerNameInput.value = loadLastPlayerName();
+  scoreSubmitHint.textContent = `Score ${state.score} kommt ins Board.`;
+  requestAnimationFrame(() => {
+    playerNameInput.focus();
+    playerNameInput.select();
+  });
 }
 
 /** Keeps the paddle inside the visible arena bounds. */
@@ -436,6 +633,8 @@ function launchBall(ball: Ball, direction = 1, spreadRadians = 0): void {
   ball.vx = Math.sin(angle) * speed;
   ball.vy = -Math.cos(angle) * speed;
   ball.attached = false;
+  ball.bricksHitSincePaddle = 0;
+  ball.launchedAt = performance.now();
 }
 
 /** Snaps an attached ball onto the paddle and clears its motion. */
@@ -654,6 +853,7 @@ function showWinScreen(): void {
     "Du hast alle Level abgeschlossen. Starte eine neue Runde, wenn du weiterspielen willst.",
     "Nochmal spielen",
   );
+  showLeaderboardSubmitIfQualified();
   syncHud();
   playSound("level");
 }
@@ -662,6 +862,7 @@ function showWinScreen(): void {
 function showGameOver(): void {
   state.phase = "gameover";
   setOverlay("Game Over", "Du hast keine Leben mehr. Starte eine neue Runde, wenn du willst.", "Neu starten");
+  showLeaderboardSubmitIfQualified();
   syncHud();
   playSound("lose");
 }
@@ -689,10 +890,7 @@ function proceedFromOverlay(): void {
 
 /** Paints the arena background, border and optional shield line. */
 function drawBackground(): void {
-  const gradient = ctx.createLinearGradient(0, 0, 0, H);
-  gradient.addColorStop(0, "#0b1328");
-  gradient.addColorStop(1, "#050814");
-  ctx.fillStyle = gradient;
+  ctx.fillStyle = backgroundGradient;
   ctx.fillRect(0, 0, W, H);
 
   ctx.strokeStyle = COLORS.wall;
@@ -765,6 +963,10 @@ function drawBalls(alpha: number): void {
 
 /** Draws all currently falling power-up capsules. */
 function drawPowerUps(): void {
+  ctx.font = "700 11px ui-sans-serif, system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+
   for (const drop of state.powerUps) {
     const config = powerUpCatalog[drop.type];
 
@@ -773,9 +975,6 @@ function drawPowerUps(): void {
     ctx.fill();
 
     ctx.fillStyle = "#08101d";
-    ctx.font = "700 11px ui-sans-serif, system-ui, sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
     ctx.fillText(config.label, drop.x, drop.y + 0.5);
   }
 }
@@ -853,20 +1052,24 @@ function reflectBallFromRect(
 }
 
 /** Applies score, damage and power-up spawn logic for a brick hit. */
-function damageBrick(brick: Brick, now: number): void {
+function damageBrick(brick: Brick, now: number, hitX: number, hitY: number, flightMultiplier = 1): void {
   brick.hits -= 1;
   playSound(brick.hits > 0 ? "hard" : "brick");
 
-  const multiplier = getScoreMultiplier();
+  const multiplier = getScoreMultiplier() * flightMultiplier;
+  let points = 0;
   if (brick.hits <= 0) {
     state.bricksRemaining -= 1;
-    state.score += brick.maxHits * 10 * multiplier;
-    setHighScore(state.score);
+    points = Math.round(brick.maxHits * 10 * multiplier);
+    state.score += points;
     maybeSpawnPowerUp(brick);
   } else {
-    state.score += 4 * multiplier;
+    points = Math.round(5 * multiplier);
+    state.score += points;
   }
 
+  setHighScore(state.score);
+  spawnFloatingScoreText(hitX, hitY, points, now);
   syncHud();
   syncEffectsPanel(now);
 
@@ -884,11 +1087,15 @@ function collideBallWithBricks(ball: Ball, now: number): void {
     if (brick.hits <= 0) continue;
     if (!circleIntersectsRect(ball.x, ball.y, ball.radius, brick)) continue;
 
+    const hitX = clamp(ball.x, brick.x, brick.x + brick.width);
+    const hitY = clamp(ball.y, brick.y, brick.y + brick.height);
+
     if (!state.effects.piercingActive) {
       reflectBallFromRect(ball, brick);
     }
 
-    damageBrick(brick, now);
+    damageBrick(brick, now, hitX, hitY, getFlightComboMultiplier(ball.bricksHitSincePaddle));
+    ball.bricksHitSincePaddle += 1;
 
     if (!state.effects.piercingActive) {
       break;
@@ -936,6 +1143,12 @@ function maybeSpawnPowerUp(brick: Brick): void {
 
 /** Advances to the next level or finishes the run when the final level is cleared. */
 function handleLevelClear(): void {
+  const bonus = state.lives * LEVEL_LIFE_BONUS + state.level * LEVEL_CLEAR_BONUS;
+  state.score += bonus;
+  setHighScore(state.score);
+  spawnFloatingScoreText(W / 2, H / 2, bonus, performance.now());
+  syncHud();
+
   if (state.level >= MAX_LEVELS) {
     showWinScreen();
     return;
@@ -969,8 +1182,22 @@ function updatePaddle(): void {
 /** Attaches a ball to the paddle for the sticky effect instead of reflecting it. */
 function attachBallToPaddle(ball: Ball): void {
   ball.attached = true;
+  ball.bricksHitSincePaddle = 0;
   ball.attachOffsetX = clamp(ball.x - (paddle.x + paddle.width / 2), -paddle.width / 2 + ball.radius, paddle.width / 2 - ball.radius);
   placeBallOnPaddle(ball);
+}
+
+/** Resets a ball flight at the paddle and penalizes returns without a brick hit. */
+function resolvePaddleReturn(ball: Ball, now: number): void {
+  const flightTime = now - ball.launchedAt;
+  if (ball.bricksHitSincePaddle === 0 && flightTime >= MIN_PENALTY_FLIGHT_MS) {
+    state.score = Math.max(0, state.score - MISSED_BRICK_PENALTY);
+    spawnFloatingScoreText(ball.x, paddle.y, -MISSED_BRICK_PENALTY, now);
+    syncHud();
+  }
+
+  ball.bricksHitSincePaddle = 0;
+  ball.launchedAt = now;
 }
 
 /** Handles all ball motion and collisions for one fixed physics step. */
@@ -1008,6 +1235,8 @@ function updateBalls(now: number): void {
 
     const hitPaddle = ball.vy > 0 && circleIntersectsRect(ball.x, ball.y, ball.radius, paddle);
     if (hitPaddle) {
+      resolvePaddleReturn(ball, now);
+
       if (state.effects.stickyActive) {
         attachBallToPaddle(ball);
       } else {
@@ -1089,11 +1318,28 @@ function updateLasers(now: number): void {
 
       if (!hit) continue;
 
-      damageBrick(brick, now);
+      damageBrick(brick, now, laser.x, laser.y);
       lasers.splice(index, 1);
       break;
     }
   }
+}
+
+/** Creates a floating score label near the latest impact point. */
+function spawnFloatingScoreText(x: number, y: number, points: number, now: number): void {
+  const canvasRect = canvas.getBoundingClientRect();
+  const pop = document.createElement("span");
+  pop.className = "score-pop";
+  const signedPoints = points > 0 ? `+${points}` : String(points);
+  pop.textContent = signedPoints;
+  if (points < 0) {
+    pop.classList.add("score-pop--penalty");
+  }
+  pop.style.left = `${(clamp(x, 28, W - 28) / W) * canvasRect.width}px`;
+  pop.style.top = `${(clamp(y, 28, H - 28) / H) * canvasRect.height}px`;
+  pop.dataset.createdAt = String(now);
+  pop.addEventListener("animationend", () => pop.remove(), { once: true });
+  scorePopLayer.append(pop);
 }
 
 /** Advances falling power-ups and resolves pickup or expiry. */
@@ -1138,6 +1384,8 @@ function spawnMultiBall(): void {
     clone.prevY = source.prevY;
     clone.attached = source.attached;
     clone.attachOffsetX = source.attachOffsetX + index * 18;
+    clone.bricksHitSincePaddle = source.bricksHitSincePaddle;
+    clone.launchedAt = source.launchedAt;
 
     if (!source.attached) {
       const speed = Math.hypot(source.vx, source.vy) || getBaseBallSpeed() * getBallSpeedFactor();
@@ -1235,6 +1483,8 @@ function loop(now?: number): void {
 
 /** Handles keyboard press events for paddle movement, pause and overlay actions. */
 function handleKeydown(event: KeyboardEvent): void {
+  if (event.target === playerNameInput) return;
+
   const key = event.key.toLowerCase();
   ensureAudio();
 
@@ -1311,13 +1561,10 @@ function handlePointerDown(event: PointerEvent): void {
 
 /** Keeps the paddle directly bound to the pointer position. */
 function handlePointerMove(event: PointerEvent): void {
-  state.pointerInsideStage = true;
-  syncStageCursor();
-  setPaddleFromClientX(event.clientX);
-}
-
-/** Mirrors regular mouse movement into the same strict paddle-control path. */
-function handleMouseMove(event: MouseEvent): void {
+  if (!state.pointerInsideStage) {
+    state.pointerInsideStage = true;
+    syncStageCursor();
+  }
   setPaddleFromClientX(event.clientX);
 }
 
@@ -1344,6 +1591,17 @@ function handleActionClick(): void {
   proceedFromOverlay();
 }
 
+/** Saves a qualifying run to the local Top 10 board. */
+function handleScoreSubmit(event: SubmitEvent): void {
+  event.preventDefault();
+  if (pendingLeaderboardScore === null) return;
+
+  const name = sanitizePlayerName(playerNameInput.value);
+  addLeaderboardEntry(name, pendingLeaderboardScore);
+  saveLastPlayerName(name);
+  hideLeaderboardSubmit();
+}
+
 /** Toggles the pause state from the HUD button. */
 function togglePauseFromButton(): void {
   ensureAudio();
@@ -1364,16 +1622,16 @@ window.addEventListener("visibilitychange", () => {
 });
 canvas.addEventListener("pointerdown", handlePointerDown);
 canvas.addEventListener("pointermove", handlePointerMove);
-canvas.addEventListener("pointerrawupdate", handlePointerMove as EventListener);
 stage.addEventListener("pointerenter", handleStagePointerEnter);
 stage.addEventListener("pointerleave", handleStagePointerLeave);
-window.addEventListener("mousemove", handleMouseMove);
 canvas.addEventListener("pointerup", handlePointerUp);
 canvas.addEventListener("pointerleave", handlePointerUp);
 actionButton.addEventListener("click", handleActionClick);
 pauseButton.addEventListener("click", togglePauseFromButton);
+scoreSubmitForm.addEventListener("submit", handleScoreSubmit);
 
 showTitleScreen();
+renderLeaderboard();
 syncHud();
 resetBallsOnPaddle();
 syncEffectsPanel(performance.now());

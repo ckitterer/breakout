@@ -11,6 +11,6 @@ export const powerUpCatalog: Record<PowerUpType, PowerUpConfig> = {
   sticky: { label: "ST", color: "#22d3ee", name: "Sticky Paddle", timed: true, durationMs: 12000 },
   piercing: { label: "P", color: "#f97316", name: "Piercing Ball", timed: true, durationMs: 10000 },
   giant: { label: "GB", color: "#fde047", name: "Groesserer Ball", timed: true, durationMs: 12000 },
-  score: { label: "x2", color: "#c084fc", name: "Score Multiplikator", timed: true, durationMs: 14000 },
+  score: { label: "1.5", color: "#c084fc", name: "Score Multiplikator", timed: true, durationMs: 14000 },
   slowDrops: { label: "SD", color: "#93c5fd", name: "Langsame Drops", timed: true, durationMs: 12000 },
 };

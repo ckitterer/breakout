@@ -11,9 +11,7 @@
         <section class="panel intro-panel" aria-label="Spielinfo">
           <p class="eyebrow">Arcade Prototype</p>
           <h1>Breakout</h1>
-          <p class="intro-copy">
-            Direktes Paddle-Steering, Power-Ups, mehrere Level und ein Fokus auf praezise Maussteuerung.
-          </p>
+          <p class="intro-copy">Praezise Maussteuerung, Power-Ups und mehrere Level.</p>
         </section>
 
         <section class="hud" aria-label="Spielstatus">
@@ -39,17 +37,41 @@
           </div>
           <button id="pauseButton" type="button" class="ghost-button">Pause</button>
         </section>
-        <section id="effectsPanel" class="effects-panel" aria-label="Aktive Power-Ups"></section>
       </aside>
 
       <section class="stage">
         <canvas id="game" width="900" height="600" aria-label="Breakout Spiel"></canvas>
+        <div id="scorePopLayer" class="score-pop-layer" aria-hidden="true"></div>
         <div id="overlay" class="overlay hidden" role="status" aria-live="polite">
           <h1 id="overlayTitle">Game Over</h1>
           <p id="overlayText">Drücke Enter oder den Button, um neu zu starten.</p>
+          <form id="scoreSubmitForm" class="score-submit hidden">
+            <label for="playerName" class="label">Name fuer Highscore</label>
+            <div class="score-submit-row">
+              <input id="playerName" type="text" maxlength="16" autocomplete="nickname" placeholder="Name" />
+              <button id="saveScoreButton" type="submit">Eintragen</button>
+            </div>
+            <p id="scoreSubmitHint" class="score-submit-hint"></p>
+          </form>
           <button id="restartButton" type="button">Neu starten</button>
         </div>
       </section>
+
+      <aside class="right-rail">
+        <section class="panel effects-wrapper" aria-label="Aktive Power-Ups">
+          <div class="effects-header">
+            <span class="label">Power-Ups</span>
+          </div>
+          <section id="effectsPanel" class="effects-panel" aria-label="Aktive Power-Ups"></section>
+        </section>
+
+        <section class="panel leaderboard-wrapper" aria-label="Highscore Board">
+          <div class="effects-header">
+            <span class="label">Top 10</span>
+          </div>
+          <ol id="leaderboardList" class="leaderboard-list"></ol>
+        </section>
+      </aside>
     </main>
 
     <script type="module" src="/src/main.ts"></script>
