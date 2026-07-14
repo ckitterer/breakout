@@ -1,6 +1,5 @@
 import "./style.css";
 import {
-  COLORS,
   DEFAULT_BALL_RADIUS,
   FIXED_STEP_MS,
   GIANT_BALL_RADIUS,
@@ -8,11 +7,26 @@ import {
   MAX_FRAME_MS,
   MAX_LEVELS,
   MAX_STEPS_PER_FRAME,
-  STORAGE_KEY,
 } from "./game/config";
+import { ensureAudio, playSound } from "./game/audio";
 import { createComboState, expireCombo, registerComboHit, resetCombo } from "./game/combo";
+import { circleIntersectsRect, getPaddleBounceVelocity, reflectBallFromRect } from "./game/collision";
 import { createMissionForLevel, getMissionProgressLabel, recordMissionProgress } from "./game/missions";
 import { powerUpCatalog } from "./game/powerups";
+import { buildLevel, isLatePhaseLevel } from "./game/levelBuilder";
+import {
+  addLeaderboardEntry,
+  loadHighScore,
+  loadLastPlayerName,
+  loadLeaderboard,
+  MAX_LEADERBOARD_ENTRIES,
+  qualifiesForLeaderboard,
+  sanitizePlayerName,
+  saveHighScore,
+  saveLastPlayerName,
+  saveLeaderboard,
+} from "./game/persistence";
+import { renderScene } from "./game/renderer";
 import { applyUpgrade, chooseUpgradeOptions, createRunState } from "./game/upgrades";
 import type {
   Ball,
@@ -36,6 +50,7 @@ const comboCountEl = document.getElementById("comboCount") as HTMLElement;
 const comboMultiplierEl = document.getElementById("comboMultiplier") as HTMLElement;
 const bestComboEl = document.getElementById("bestCombo") as HTMLElement;
 const comboTimerEl = document.getElementById("comboTimer") as HTMLElement;
+const paddleOverlay = document.getElementById("paddleOverlay") as HTMLDivElement;
 const missionTitleEl = document.getElementById("missionTitle") as HTMLElement;
 const missionDescriptionEl = document.getElementById("missionDescription") as HTMLElement;
 const missionRewardEl = document.getElementById("missionReward") as HTMLElement;
@@ -53,6 +68,16 @@ const scoreSubmitHint = document.getElementById("scoreSubmitHint") as HTMLParagr
 const upgradeChoices = document.getElementById("upgradeChoices") as HTMLDivElement;
 const actionButton = document.getElementById("restartButton") as HTMLButtonElement;
 const pauseButton = document.getElementById("pauseButton") as HTMLButtonElement;
+const mobileFullscreenButton = document.getElementById("mobileFullscreenButton") as HTMLButtonElement;
+const mobileFullscreenLabel = document.getElementById("mobileFullscreenLabel") as HTMLSpanElement;
+const mobilePauseButton = document.getElementById("mobilePauseButton") as HTMLButtonElement;
+const mobileScoreEl = document.getElementById("mobileScore") as HTMLElement;
+const mobileLivesEl = document.getElementById("mobileLives") as HTMLElement;
+const mobileLevelEl = document.getElementById("mobileLevel") as HTMLElement;
+const mobileComboEl = document.getElementById("mobileCombo") as HTMLElement;
+const mobileMissionTitleEl = document.getElementById("mobileMissionTitle") as HTMLElement;
+const mobileMissionProgressEl = document.getElementById("mobileMissionProgress") as HTMLElement;
+const mobileEffectsSummaryEl = document.getElementById("mobileEffectsSummary") as HTMLElement;
 
 if (
   !(canvas instanceof HTMLCanvasElement) ||
@@ -65,6 +90,7 @@ if (
   !comboMultiplierEl ||
   !bestComboEl ||
   !comboTimerEl ||
+  !paddleOverlay ||
   !missionTitleEl ||
   !missionDescriptionEl ||
   !missionRewardEl ||
@@ -81,7 +107,17 @@ if (
   !scoreSubmitHint ||
   !upgradeChoices ||
   !actionButton ||
-  !pauseButton
+  !pauseButton ||
+  !mobileFullscreenButton ||
+  !mobileFullscreenLabel ||
+  !mobilePauseButton ||
+  !mobileScoreEl ||
+  !mobileLivesEl ||
+  !mobileLevelEl ||
+  !mobileComboEl ||
+  !mobileMissionTitleEl ||
+  !mobileMissionProgressEl ||
+  !mobileEffectsSummaryEl
 ) {
   throw new Error("Required game elements are missing");
 }
@@ -104,14 +140,9 @@ const MAX_FLIGHT_COMBO_MULTIPLIER = 3;
 const SCORE_POWER_UP_MULTIPLIER = 1.5;
 const LEVEL_LIFE_BONUS = 100;
 const LEVEL_CLEAR_BONUS = 50;
-const LEADERBOARD_STORAGE_KEY = "breakout.leaderboard";
-const LAST_PLAYER_NAME_KEY = "breakout.lastPlayerName";
-const MAX_LEADERBOARD_ENTRIES = 10;
 const REGEN_BRICK_INTERVAL_MS = 6500;
-const REGEN_BRICK_START_LEVEL = 3;
 const GOLD_SCORE_MULTIPLIER = 3;
 const EXPLOSION_NEIGHBOR_DAMAGE = 1;
-const ELITE_LEVEL_INTERVAL = 3;
 const backgroundGradient = ctx.createLinearGradient(0, 0, 0, H);
 backgroundGradient.addColorStop(0, "#0b1328");
 backgroundGradient.addColorStop(1, "#050814");
@@ -124,6 +155,7 @@ const state: GameState = {
   level: 1,
   eliteLevel: false,
   bricksRemaining: 0,
+  totalBricksInLevel: 0,
   inputMode: "mouse",
   keys: {
     left: false,
@@ -169,10 +201,9 @@ const paddle = {
 const balls: Ball[] = [];
 const bricks: Brick[] = [];
 const lasers: LaserBolt[] = [];
-const leaderboard = loadLeaderboard(state.highScore);
+let leaderboard = loadLeaderboard(state.highScore);
 state.highScore = Math.max(state.highScore, leaderboard[0]?.score ?? 0);
 
-let audioContext: AudioContext | null = null;
 let frameAccumulator = 0;
 let cursorHidden = false;
 let lastEffectsPanelSignature = "";
@@ -180,116 +211,12 @@ let lastEffectsPanelUpdateAt = -Infinity;
 let lastComboSignature = "";
 let lastMissionSignature = "";
 let pendingLeaderboardScore: number | null = null;
-
-/**
- * Reads the saved high score from localStorage.
- * Falls back to 0 when storage is unavailable or the stored value is invalid.
- */
-function loadHighScore(): number {
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    const parsed = Number(raw);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
-  } catch {
-    return 0;
-  }
-}
-
-/**
- * Persists the current high score.
- * Storage failures are ignored so the game still works in restricted environments.
- */
-function saveHighScore(): void {
-  try {
-    window.localStorage.setItem(STORAGE_KEY, String(state.highScore));
-  } catch {
-    // Intentionally ignored.
-  }
-}
-
-/** Normalizes user-entered names before they reach the leaderboard. */
-function sanitizePlayerName(name: string): string {
-  const normalized = name.trim().replace(/\s+/g, " ").slice(0, 16);
-  return normalized || "Spieler";
-}
-
-/** Converts stored JSON into a sorted, bounded leaderboard. */
-function normalizeLeaderboardEntries(value: unknown): LeaderboardEntry[] {
-  if (!Array.isArray(value)) return [];
-
-  return value
-    .flatMap((entry): LeaderboardEntry[] => {
-      if (!entry || typeof entry !== "object") return [];
-      const candidate = entry as { name?: unknown; score?: unknown };
-      const score = Number(candidate.score);
-      if (!Number.isFinite(score) || score <= 0) return [];
-
-      return [
-        {
-          name: sanitizePlayerName(typeof candidate.name === "string" ? candidate.name : ""),
-          score: Math.round(score),
-        },
-      ];
-    })
-    .sort((left, right) => right.score - left.score)
-    .slice(0, MAX_LEADERBOARD_ENTRIES);
-}
-
-/** Reads the Top 10 board and migrates the old single high score when needed. */
-function loadLeaderboard(fallbackHighScore: number): LeaderboardEntry[] {
-  try {
-    const raw = window.localStorage.getItem(LEADERBOARD_STORAGE_KEY);
-    const entries = normalizeLeaderboardEntries(raw ? JSON.parse(raw) : []);
-    if (entries.length > 0) return entries;
-  } catch {
-    // Intentionally ignored.
-  }
-
-  return fallbackHighScore > 0 ? [{ name: "Alt", score: Math.round(fallbackHighScore) }] : [];
-}
-
-/** Persists the Top 10 board while keeping gameplay available if storage is unavailable. */
-function saveLeaderboard(): void {
-  try {
-    window.localStorage.setItem(LEADERBOARD_STORAGE_KEY, JSON.stringify(leaderboard));
-  } catch {
-    // Intentionally ignored.
-  }
-}
-
-/** Remembers the last entered player name locally for the next qualifying run. */
-function saveLastPlayerName(name: string): void {
-  try {
-    window.localStorage.setItem(LAST_PLAYER_NAME_KEY, name);
-  } catch {
-    // Intentionally ignored.
-  }
-}
-
-function loadLastPlayerName(): string {
-  try {
-    return window.localStorage.getItem(LAST_PLAYER_NAME_KEY) ?? "";
-  } catch {
-    return "";
-  }
-}
-
-function qualifiesForLeaderboard(score: number): boolean {
-  if (score <= 0) return false;
-  if (leaderboard.length < MAX_LEADERBOARD_ENTRIES) return true;
-
-  return score > leaderboard[leaderboard.length - 1].score;
-}
-
-function addLeaderboardEntry(name: string, score: number): void {
-  leaderboard.push({ name: sanitizePlayerName(name), score: Math.round(score) });
-  leaderboard.sort((left, right) => right.score - left.score);
-  leaderboard.splice(MAX_LEADERBOARD_ENTRIES);
-  setHighScore(leaderboard[0]?.score ?? state.highScore);
-  saveLeaderboard();
-  renderLeaderboard();
-  syncHud();
-}
+let canvasBounds = canvas.getBoundingClientRect();
+let canvasScaleX = canvas.width / Math.max(canvasBounds.width, 1);
+let canvasScaleY = canvas.height / Math.max(canvasBounds.height, 1);
+let canvasOffsetX = 0;
+let canvasOffsetY = 0;
+let activePointerType = "mouse";
 
 function renderLeaderboard(): void {
   leaderboardList.replaceChildren();
@@ -305,6 +232,12 @@ function renderLeaderboard(): void {
 
     rank.textContent = String(index + 1).padStart(2, "0");
     name.textContent = entry?.name ?? "-";
+    if (entry) {
+      name.title = entry.name;
+      name.dataset.fullName = entry.name;
+      name.tabIndex = 0;
+      name.setAttribute("aria-label", entry.name);
+    }
     score.textContent = entry ? String(entry.score) : "-";
 
     item.append(rank, name, score);
@@ -312,75 +245,40 @@ function renderLeaderboard(): void {
   }
 }
 
-/**
- * Lazily creates the Web Audio context used for synthesized sound effects.
- */
-function ensureAudio(): AudioContext | null {
-  if (audioContext) return audioContext;
-
-  const AudioCtor =
-    window.AudioContext ||
-    (window as Window & typeof globalThis & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!AudioCtor) return null;
-
-  audioContext = new AudioCtor();
-  return audioContext;
-}
-
-/**
- * Plays a tiny generated tone so we can keep the game self-contained without external sound files.
- */
-function playTone(frequency: number, duration = 0.08, type: OscillatorType = "sine", gain = 0.06): void {
-  const context = ensureAudio();
-  if (!context) return;
-
-  if (context.state === "suspended") {
-    context.resume().catch(() => {});
-  }
-
-  const oscillator = context.createOscillator();
-  const amplifier = context.createGain();
-  oscillator.type = type;
-  oscillator.frequency.value = frequency;
-  amplifier.gain.value = 0.0001;
-  oscillator.connect(amplifier);
-  amplifier.connect(context.destination);
-
-  const now = context.currentTime;
-  amplifier.gain.exponentialRampToValueAtTime(gain, now + 0.01);
-  amplifier.gain.exponentialRampToValueAtTime(0.0001, now + duration);
-
-  oscillator.start(now);
-  oscillator.stop(now + duration + 0.02);
-}
-
-/**
- * Maps game events to short sound presets.
- */
-function playSound(kind: "brick" | "hard" | "paddle" | "power" | "lose" | "level" | "start" | "laser"): void {
-  const sounds: Record<typeof kind, [number, number, OscillatorType, number]> = {
-    brick: [520, 0.05, "square", 0.05],
-    hard: [310, 0.06, "triangle", 0.05],
-    paddle: [240, 0.05, "sine", 0.05],
-    power: [760, 0.09, "sine", 0.06],
-    lose: [120, 0.18, "sawtooth", 0.05],
-    level: [880, 0.14, "triangle", 0.06],
-    start: [640, 0.08, "sine", 0.05],
-    laser: [980, 0.04, "square", 0.04],
-  };
-
-  const sound = sounds[kind];
-  playTone(sound[0], sound[1], sound[2], sound[3]);
-}
-
 /** Clamps a numeric value into the given range. */
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-/** Linear interpolation used to smooth render positions between fixed physics updates. */
-function lerp(start: number, end: number, alpha: number): number {
-  return start + (end - start) * alpha;
+/** Refreshes cached canvas metrics so pointer input does not force layout on every move. */
+function refreshCanvasMetrics(): void {
+  canvasBounds = canvas.getBoundingClientRect();
+  canvasScaleX = canvas.width / Math.max(canvasBounds.width, 1);
+  canvasScaleY = canvas.height / Math.max(canvasBounds.height, 1);
+  const stageBounds = stage.getBoundingClientRect();
+  canvasOffsetX = canvasBounds.left - stageBounds.left;
+  canvasOffsetY = canvasBounds.top - stageBounds.top;
+  syncPaddleOverlay();
+}
+
+/** Shows a compositor-friendly paddle overlay so mouse control feels more direct than canvas-only rendering. */
+function syncPaddleOverlay(): void {
+  const shouldShow =
+    state.phase === "playing" &&
+    state.inputMode === "mouse" &&
+    activePointerType === "mouse" &&
+    state.pointerInsideStage;
+  paddleOverlay.classList.toggle("visible", shouldShow);
+  if (!shouldShow) return;
+
+  const renderX = canvasOffsetX + paddle.x / canvasScaleX;
+  const renderY = canvasOffsetY + paddle.y / canvasScaleY;
+  const renderWidth = paddle.width / canvasScaleX;
+  const renderHeight = paddle.height / canvasScaleY;
+
+  paddleOverlay.style.width = `${renderWidth}px`;
+  paddleOverlay.style.height = `${renderHeight}px`;
+  paddleOverlay.style.transform = `translate3d(${renderX}px, ${renderY}px, 0)`;
 }
 
 /** Builds a fresh attached ball object. */
@@ -410,6 +308,21 @@ function getBallSpeedFactor(): number {
   return state.effects.slowActive ? 0.8 : 1;
 }
 
+/** Returns how far the current level has progressed based on destroyed bricks. */
+function getLevelClearRatio(): number {
+  if (state.totalBricksInLevel <= 0) return 0;
+  return clamp(1 - state.bricksRemaining / state.totalBricksInLevel, 0, 1);
+}
+
+/** Returns the additional in-level speed factor from progress and rally length. */
+function getInLevelBallSpeedFactor(ball?: Ball): number {
+  const levelProgressBonus = state.eliteLevel
+    ? 1 + getLevelClearRatio() * 0.3
+    : 1 + getLevelClearRatio() * 0.22;
+  const rallyBonus = ball ? 1 + Math.min(ball.bricksHitSincePaddle, 10) * 0.018 : 1;
+  return levelProgressBonus * rallyBonus;
+}
+
 /** Returns the currently active score multiplier. */
 function getScoreMultiplier(): number {
   return (state.effects.scoreActive ? SCORE_POWER_UP_MULTIPLIER : 1) * getActiveComboMultiplier();
@@ -431,22 +344,37 @@ function getDropSpeedFactor(): number {
   return state.effects.slowDropsActive ? 0.6 : 1;
 }
 
+/** Returns the target speed for a ball under current level and effect conditions. */
+function getTargetBallSpeed(ball?: Ball): number {
+  return getBaseBallSpeed() * getBallSpeedFactor() * getInLevelBallSpeedFactor(ball);
+}
+
 /** Updates and persists the high score only when a new record is reached. */
 function setHighScore(score: number): void {
   if (score > state.highScore) {
     state.highScore = score;
-    saveHighScore();
+    saveHighScore(state.highScore);
   }
 }
 
 /** Synchronizes the numeric HUD values. */
 function syncHud(): void {
+  const levelLabel = isLatePhaseLevel(state.level)
+    ? `${state.level} Finale`
+    : state.eliteLevel
+      ? `${state.level} Elite`
+      : String(state.level);
   scoreEl.textContent = String(state.score);
   livesEl.textContent = String(state.lives);
-  levelEl.textContent = state.eliteLevel ? `${state.level} Elite` : String(state.level);
+  levelEl.textContent = levelLabel;
   highScoreEl.textContent = String(state.highScore);
   pauseButton.textContent = state.phase === "paused" ? "Weiter" : "Pause";
   pauseButton.disabled = !(state.phase === "playing" || state.phase === "paused");
+  mobileScoreEl.textContent = String(state.score);
+  mobileLivesEl.textContent = String(state.lives);
+  mobileLevelEl.textContent = levelLabel;
+  mobilePauseButton.textContent = state.phase === "paused" ? "Weiter" : "Pause";
+  mobilePauseButton.disabled = pauseButton.disabled;
   syncComboHud(performance.now());
   syncMissionHud();
   syncStageCursor();
@@ -462,6 +390,7 @@ function syncComboHud(now: number): void {
 
   comboCountEl.textContent = String(state.combo.count);
   comboMultiplierEl.textContent = `x${activeMultiplier.toFixed(1)}`;
+  mobileComboEl.textContent = `x${activeMultiplier.toFixed(1)}`;
   bestComboEl.textContent = String(state.combo.best);
   comboTimerEl.textContent = timerLabel;
   comboCountEl.closest(".combo-card")?.classList.toggle("combo-card--active", state.combo.count >= 2);
@@ -506,6 +435,8 @@ function syncMissionHud(): void {
   const missionReward = Math.round(state.mission.definition.rewardScore * state.run.modifiers.missionRewardMultiplier);
   missionRewardEl.textContent = state.mission.rewarded ? "erledigt" : `+${missionReward}`;
   missionProgressEl.textContent = progressLabel;
+  mobileMissionTitleEl.textContent = state.mission.completed ? "Geschafft" : state.mission.definition.title;
+  mobileMissionProgressEl.textContent = progressLabel;
   missionProgressBar.style.width = `${progressRatio * 100}%`;
   missionProgressBar.classList.toggle("mission-progress-bar--complete", state.mission.completed);
   lastMissionSignature = signature;
@@ -536,7 +467,7 @@ function advanceMission(kind: MissionKind, value = 1, x = W / 2, y = H / 2, now 
  * During active play the paddle replaces the mouse cursor, so the browser cursor stays hidden.
  */
 function syncStageCursor(): void {
-  const hideCursor = state.phase === "playing" && state.pointerInsideStage;
+  const hideCursor = state.phase === "playing" && state.pointerInsideStage && state.inputMode === "mouse";
   if (hideCursor === cursorHidden) return;
 
   stage.classList.toggle("hide-cursor", hideCursor);
@@ -594,46 +525,79 @@ function syncEffectsPanel(now: number): void {
     { type: "slowDrops", until: state.effects.slowDropsUntil },
   ];
 
-  effectsPanel.replaceChildren();
+  const visibleTypes = new Set<string>();
 
   for (const effect of timedEffects) {
     const remainingMs = effect.until - now;
     if (remainingMs <= 0) continue;
 
     const config = powerUpCatalog[effect.type];
-    const chip = document.createElement("div");
-    const title = document.createElement("strong");
-    const time = document.createElement("span");
+    visibleTypes.add(effect.type);
 
-    chip.className = "effect-chip";
-    chip.style.borderColor = `${config.color}55`;
-    chip.style.boxShadow = `0 10px 24px ${config.color}22`;
-    title.textContent = config.name;
-    title.style.color = config.color;
+    let chip = effectsPanel.querySelector<HTMLElement>(`.effect-chip[data-effect-type="${effect.type}"]`);
+    if (!chip) {
+      chip = createEffectChip(effect.type, config.label, config.name, config.color);
+      effectsPanel.append(chip);
+    }
+
+    const time = chip.querySelector<HTMLElement>(".effect-value");
+    if (!time) continue;
     time.textContent = formatRemainingMs(remainingMs);
-
-    chip.append(title, time);
-    effectsPanel.append(chip);
   }
 
   if (state.effects.shieldHits > 0) {
-    const chip = document.createElement("div");
-    const title = document.createElement("strong");
-    const value = document.createElement("span");
+    visibleTypes.add("shield");
 
-    chip.className = "effect-chip";
-    chip.style.borderColor = `${powerUpCatalog.shield.color}55`;
-    chip.style.boxShadow = `0 10px 24px ${powerUpCatalog.shield.color}22`;
-    title.textContent = powerUpCatalog.shield.name;
-    title.style.color = powerUpCatalog.shield.color;
+    let chip = effectsPanel.querySelector<HTMLElement>('.effect-chip[data-effect-type="shield"]');
+    if (!chip) {
+      chip = createEffectChip("shield", powerUpCatalog.shield.label, powerUpCatalog.shield.name, powerUpCatalog.shield.color);
+      effectsPanel.append(chip);
+    }
+
+    const value = chip.querySelector<HTMLElement>(".effect-value");
+    if (value) {
     value.textContent = `${state.effects.shieldHits} Treffer`;
-
-    chip.append(title, value);
-    effectsPanel.append(chip);
+    }
   }
+
+  for (const chip of effectsPanel.querySelectorAll<HTMLElement>(".effect-chip")) {
+    const type = chip.dataset.effectType;
+    if (!type || !visibleTypes.has(type)) {
+      chip.remove();
+    }
+  }
+
+  const mobileEffectLabels = Array.from(effectsPanel.querySelectorAll<HTMLElement>(".effect-chip")).map((chip) => {
+    const badge = chip.querySelector<HTMLElement>(".effect-badge")?.textContent ?? "";
+    const value = chip.querySelector<HTMLElement>(".effect-value")?.textContent ?? "";
+    return `${badge} ${value}`.trim();
+  });
+  mobileEffectsSummaryEl.textContent = mobileEffectLabels.length > 0 ? mobileEffectLabels.join(" · ") : "Keine aktiv";
 
   lastEffectsPanelSignature = signature;
   lastEffectsPanelUpdateAt = now;
+}
+
+/** Creates a stable power-up HUD chip so countdown updates do not restart CSS animations. */
+function createEffectChip(type: string, label: string, name: string, color: string): HTMLElement {
+  const chip = document.createElement("div");
+  const badge = document.createElement("span");
+  const meta = document.createElement("div");
+  const title = document.createElement("strong");
+  const value = document.createElement("span");
+
+  chip.className = "effect-chip";
+  chip.dataset.effectType = type;
+  chip.style.setProperty("--effect-color", color);
+  badge.className = "effect-badge";
+  badge.textContent = label;
+  meta.className = "effect-meta";
+  title.textContent = name;
+  value.className = "effect-value";
+
+  meta.append(title, value);
+  chip.append(badge, meta);
+  return chip;
 }
 
 /** Populates and reveals the overlay used for non-play states. */
@@ -663,7 +627,7 @@ function hideLeaderboardSubmit(): void {
 
 /** Shows the name form when the finished run belongs in the Top 10. */
 function showLeaderboardSubmitIfQualified(): void {
-  if (!qualifiesForLeaderboard(state.score)) return;
+  if (!qualifiesForLeaderboard(state.score, leaderboard)) return;
 
   pendingLeaderboardScore = state.score;
   scoreSubmitForm.classList.remove("hidden");
@@ -759,7 +723,7 @@ function syncBallSpeed(now: number): void {
     if (ball.attached) continue;
     const currentSpeed = Math.hypot(ball.vx, ball.vy);
     if (currentSpeed === 0) continue;
-    const targetSpeed = getBaseBallSpeed() * targetSpeedFactor;
+    const targetSpeed = getBaseBallSpeed() * targetSpeedFactor * getInLevelBallSpeedFactor(ball);
     const scale = targetSpeed / currentSpeed;
     ball.vx *= scale;
     ball.vy *= scale;
@@ -791,7 +755,7 @@ function syncTimedEffects(now: number): void {
 
 /** Returns the current base ball speed for the active level. */
 function getBaseBallSpeed(): number {
-  return clamp(250 + (state.level - 1) * 10, 250, 380);
+  return clamp(300 + (state.level - 1) * 16, 300, 480);
 }
 
 /**
@@ -799,7 +763,7 @@ function getBaseBallSpeed(): number {
  * Spread is used when multiple attached balls are launched at once.
  */
 function launchBall(ball: Ball, direction = 1, spreadRadians = 0): void {
-  const speed = getBaseBallSpeed() * getBallSpeedFactor();
+  const speed = getTargetBallSpeed(ball);
   const minAngle = Math.PI / 6;
   const maxAngle = Math.PI / 4;
   const angle = (minAngle + Math.random() * (maxAngle - minAngle)) * direction + spreadRadians;
@@ -871,183 +835,14 @@ function resetPowerUps(): void {
   clampPaddle();
 }
 
-/** Creates one brick with all gameplay metadata attached. */
-function createBrick(
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-  hits: number,
-  color: string,
-  type: Brick["type"] = hits > 1 ? "hard" : "normal",
-): Brick {
-  return {
-    x,
-    y,
-    width,
-    height,
-    hits,
-    maxHits: hits,
-    color,
-    type,
-    lastRegenAt: performance.now(),
-  };
-}
-
-/** Chooses rare brick behavior based on level and row position. */
-function chooseBrickType(levelNumber: number, row: number, hits: number): Brick["type"] {
-  if (levelNumber >= 2 && row > 0 && Math.random() < 0.08) return "explosive";
-  if (levelNumber >= 2 && Math.random() < 0.05) return "gold";
-  if (levelNumber >= REGEN_BRICK_START_LEVEL && row < 3 && Math.random() < 0.06) return "regen";
-  return hits > 1 ? "hard" : "normal";
-}
-
-function getBrickColor(type: Brick["type"], fallbackColor: string): string {
-  return type === "explosive"
-    ? "#fb923c"
-    : type === "gold"
-      ? "#facc15"
-      : type === "regen"
-        ? "#34d399"
-        : fallbackColor;
-}
-
-/** Fallback brick grid used if a generated pattern would otherwise be empty. */
-function buildFallbackLevel(
-  rows: number,
-  cols: number,
-  sideOffset: number,
-  topOffset: number,
-  gap: number,
-  brickWidth: number,
-  brickHeight: number,
-  palette: string[],
-): void {
-  for (let row = 0; row < rows; row += 1) {
-    for (let col = 0; col < cols; col += 1) {
-      bricks.push(
-        createBrick(
-          sideOffset + col * (brickWidth + gap),
-          topOffset + row * (brickHeight + gap),
-          brickWidth,
-          brickHeight,
-          1,
-          palette[row % palette.length],
-        ),
-      );
-    }
-  }
-}
-
-/** Builds the recurring elite "Sprengkammer" layout around clustered special bricks. */
-function buildEliteLevel(levelNumber: number): void {
+/** Builds and installs the current level while keeping the game state in the orchestrator. */
+function loadLevelBricks(levelNumber: number): void {
+  const result = buildLevel(levelNumber, W);
   bricks.length = 0;
-
-  const rows = 7;
-  const cols = 11;
-  const topOffset = 66;
-  const sideOffset = 34;
-  const gap = 8;
-  const brickHeight = 22;
-  const brickWidth = (W - sideOffset * 2 - gap * (cols - 1)) / cols;
-  const palette = ["#fb7185", "#f97316", "#facc15", "#22c55e", "#38bdf8", "#818cf8", "#f472b6"];
-
-  for (let row = 0; row < rows; row += 1) {
-    for (let col = 0; col < cols; col += 1) {
-      const center = Math.floor(cols / 2);
-      const nearCenter = Math.abs(col - center) <= 1;
-      const chamberGap = row > 1 && row < 5 && Math.abs(col - center) === 3;
-      if (chamberGap) continue;
-
-      let type: Brick["type"] = "normal";
-      if ((row === 2 || row === 4) && (nearCenter || col === 1 || col === cols - 2)) {
-        type = "explosive";
-      } else if ((row === 1 || row === 5) && (col === center - 2 || col === center + 2)) {
-        type = "gold";
-      } else if (row <= 1 && col % 3 === levelNumber % 3) {
-        type = "regen";
-      } else if (row >= 4 && Math.random() < 0.32) {
-        type = "hard";
-      }
-
-      const hits = type === "gold" || type === "explosive" ? 1 : type === "hard" || type === "regen" ? 2 : 1;
-      bricks.push(
-        createBrick(
-          sideOffset + col * (brickWidth + gap),
-          topOffset + row * (brickHeight + gap),
-          brickWidth,
-          brickHeight,
-          hits,
-          getBrickColor(type, palette[row % palette.length]),
-          type,
-        ),
-      );
-    }
-  }
-
+  bricks.push(...result.bricks);
+  state.eliteLevel = result.eliteLevel;
   state.bricksRemaining = bricks.length;
-}
-
-/** Generates the brick layout for the current level. */
-function buildLevel(levelNumber: number): void {
-  bricks.length = 0;
-  state.eliteLevel = levelNumber > 0 && levelNumber % ELITE_LEVEL_INTERVAL === 0;
-
-  if (state.eliteLevel) {
-    buildEliteLevel(levelNumber);
-    return;
-  }
-
-  const rows = 5 + Math.min(2, Math.floor((levelNumber - 1) / 2));
-  const cols = 10 + (levelNumber % 2);
-  const topOffset = 74;
-  const sideOffset = 36;
-  const gap = 10;
-  const brickHeight = 22;
-  const brickWidth = (W - sideOffset * 2 - gap * (cols - 1)) / cols;
-  const palette = ["#fb7185", "#f97316", "#f59e0b", "#84cc16", "#22c55e", "#38bdf8"];
-  const patternIndex = (levelNumber - 1) % 3;
-
-  for (let row = 0; row < rows; row += 1) {
-    for (let col = 0; col < cols; col += 1) {
-      let present = true;
-
-      if (patternIndex === 0) {
-        present = !((row + col + levelNumber) % 5 === 0 && row > 0);
-      } else if (patternIndex === 1) {
-        present = !(row % 2 === 1 && col % 3 === 1);
-      } else {
-        const center = Math.floor(cols / 2);
-        present = row < 2 || Math.abs(col - center) > (row % 3 === 0 ? 2 : 1);
-      }
-
-      if (!present) continue;
-
-      const hardChance = Math.min(0.12 + levelNumber * 0.06, 0.42);
-      const hits = Math.random() < hardChance && row < rows - 1 ? 2 : 1;
-      const type = chooseBrickType(levelNumber, row, hits);
-      const brickHits = type === "gold" ? 1 : hits;
-      const brickColor = getBrickColor(type, palette[row % palette.length]);
-
-      bricks.push(
-        createBrick(
-          sideOffset + col * (brickWidth + gap),
-          topOffset + row * (brickHeight + gap),
-          brickWidth,
-          brickHeight,
-          brickHits,
-          brickColor,
-          type,
-        ),
-      );
-    }
-  }
-
-  if (bricks.length === 0) {
-    buildFallbackLevel(rows, cols, sideOffset, topOffset, gap, brickWidth, brickHeight, palette);
-  }
-
-  state.bricksRemaining = bricks.length;
+  state.totalBricksInLevel = bricks.length;
 }
 
 /** Resets transient round state while preserving run-level progress such as score and level. */
@@ -1070,7 +865,7 @@ function startNewGame(): void {
   state.mission = createMissionForLevel(state.level);
   lastMissionSignature = "";
   setHighScore(state.score);
-  buildLevel(state.level);
+  loadLevelBricks(state.level);
   resetRoundState();
   hideOverlay();
   syncHud();
@@ -1083,10 +878,12 @@ function startLevel(levelNumber: number): void {
   breakCombo();
   state.mission = createMissionForLevel(state.level);
   lastMissionSignature = "";
-  buildLevel(state.level);
+  loadLevelBricks(state.level);
   resetRoundState();
   hideOverlay();
-  if (state.eliteLevel) {
+  if (isLatePhaseLevel(levelNumber)) {
+    spawnFloatingScoreText(W / 2, 58, 0, performance.now(), "Finalphase");
+  } else if (state.eliteLevel) {
     spawnFloatingScoreText(W / 2, 58, 0, performance.now(), "Elite: Sprengkammer");
   }
   syncHud();
@@ -1173,186 +970,6 @@ function proceedFromOverlay(): void {
   }
 }
 
-/** Paints the arena background, border and optional shield line. */
-function drawBackground(): void {
-  ctx.fillStyle = backgroundGradient;
-  ctx.fillRect(0, 0, W, H);
-
-  ctx.strokeStyle = COLORS.wall;
-  ctx.lineWidth = 2;
-  ctx.strokeRect(12, 12, W - 24, H - 24);
-
-  if (state.effects.shieldHits > 0) {
-    ctx.fillStyle = `${COLORS.shield}AA`;
-    ctx.fillRect(18, SHIELD_Y, W - 36, 6);
-  }
-}
-
-/** Draws all currently alive bricks. */
-function drawBricks(): void {
-  for (const brick of bricks) {
-    if (brick.hits <= 0) continue;
-
-    const lifeRatio = brick.hits / brick.maxHits;
-    const activeColor = brick.type === "hard" && brick.hits === 1 ? "#93c5fd" : brick.color;
-
-    ctx.fillStyle = activeColor;
-    ctx.fillRect(brick.x, brick.y, brick.width, brick.height);
-
-    ctx.fillStyle = "rgba(255,255,255,0.16)";
-    ctx.fillRect(brick.x + 3, brick.y + 3, brick.width - 6, 3);
-
-    if (brick.type === "explosive") {
-      ctx.fillStyle = "rgba(8, 16, 29, 0.82)";
-      ctx.font = "800 12px ui-sans-serif, system-ui, sans-serif";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText("!", brick.x + brick.width / 2, brick.y + brick.height / 2 + 1);
-    } else if (brick.type === "gold") {
-      ctx.fillStyle = "rgba(8, 16, 29, 0.65)";
-      ctx.fillRect(brick.x + brick.width * 0.18, brick.y + brick.height / 2 - 2, brick.width * 0.64, 4);
-    } else if (brick.type === "regen") {
-      ctx.strokeStyle = "rgba(236, 253, 245, 0.88)";
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(brick.x + brick.width / 2, brick.y + brick.height / 2, 5, 0, Math.PI * 1.7);
-      ctx.stroke();
-    }
-
-    if (lifeRatio < 1) {
-      ctx.fillStyle = "rgba(255,255,255,0.2)";
-      ctx.fillRect(brick.x, brick.y + brick.height - 4, brick.width, 4);
-    }
-  }
-}
-
-/** Draws the paddle that visually replaces the hidden mouse cursor. */
-function drawPaddle(): void {
-  ctx.fillStyle = COLORS.paddle;
-  roundRect(paddle.x, paddle.y, paddle.width, paddle.height, 8);
-  ctx.fill();
-
-  ctx.fillStyle = COLORS.paddleEdge;
-  ctx.fillRect(paddle.x + 4, paddle.y + 3, paddle.width - 8, 2);
-}
-
-/** Draws all active laser bolts emitted by the laser paddle power-up. */
-function drawLasers(): void {
-  for (const laser of lasers) {
-    ctx.fillStyle = COLORS.laser;
-    ctx.fillRect(laser.x - 2, laser.y - 14, 4, 14);
-  }
-}
-
-/** Draws every ball using interpolation between its previous and current physics position. */
-function drawBalls(alpha: number): void {
-  for (const ball of balls) {
-    const renderX = ball.attached ? ball.x : lerp(ball.prevX, ball.x, alpha);
-    const renderY = ball.attached ? ball.y : lerp(ball.prevY, ball.y, alpha);
-
-    ctx.beginPath();
-    ctx.fillStyle = COLORS.ball;
-    ctx.arc(renderX, renderY, ball.radius, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.closePath();
-
-    ctx.fillStyle = COLORS.ballGlow;
-    ctx.beginPath();
-    ctx.arc(renderX - 2, renderY - 2, Math.max(2, ball.radius / 3), 0, Math.PI * 2);
-    ctx.fill();
-  }
-}
-
-/** Draws all currently falling power-up capsules. */
-function drawPowerUps(): void {
-  ctx.font = "700 11px ui-sans-serif, system-ui, sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-
-  for (const drop of state.powerUps) {
-    const config = powerUpCatalog[drop.type];
-
-    ctx.fillStyle = config.color;
-    roundRect(drop.x - drop.size / 2, drop.y - drop.size / 2, drop.size, drop.size, 10);
-    ctx.fill();
-
-    ctx.fillStyle = "#08101d";
-    ctx.fillText(config.label, drop.x, drop.y + 0.5);
-  }
-}
-
-/** Renders the full scene in the correct visual order. */
-function drawScene(alpha: number): void {
-  drawBackground();
-  drawBricks();
-  drawPowerUps();
-  drawLasers();
-  drawPaddle();
-  drawBalls(alpha);
-}
-
-/** Draws a rounded rectangle path used by the paddle and power-up capsules. */
-function roundRect(x: number, y: number, width: number, height: number, radius: number): void {
-  const r = Math.min(radius, width / 2, height / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + width, y, x + width, y + height, r);
-  ctx.arcTo(x + width, y + height, x, y + height, r);
-  ctx.arcTo(x, y + height, x, y, r);
-  ctx.arcTo(x, y, x + width, y, r);
-  ctx.closePath();
-}
-
-/** Checks circle-vs-rectangle overlap for balls against bricks, walls and paddle. */
-function circleIntersectsRect(
-  cx: number,
-  cy: number,
-  radius: number,
-  rect: { x: number; y: number; width: number; height: number },
-): boolean {
-  const nearestX = clamp(cx, rect.x, rect.x + rect.width);
-  const nearestY = clamp(cy, rect.y, rect.y + rect.height);
-  const dx = cx - nearestX;
-  const dy = cy - nearestY;
-  return dx * dx + dy * dy <= radius * radius;
-}
-
-/**
- * Reflects a ball away from a rectangle it currently overlaps and nudges it outside the rectangle
- * so it cannot get stuck inside the collider.
- */
-function reflectBallFromRect(
-  ball: Ball,
-  rect: { x: number; y: number; width: number; height: number },
-  preferHorizontal?: boolean,
-): void {
-  const overlapLeft = ball.x + ball.radius - rect.x;
-  const overlapRight = rect.x + rect.width - (ball.x - ball.radius);
-  const overlapTop = ball.y + ball.radius - rect.y;
-  const overlapBottom = rect.y + rect.height - (ball.y - ball.radius);
-
-  if (preferHorizontal === true) {
-    ball.vx *= -1;
-    ball.x = ball.x < rect.x + rect.width / 2 ? rect.x - ball.radius - 0.5 : rect.x + rect.width + ball.radius + 0.5;
-    return;
-  }
-
-  if (preferHorizontal === false) {
-    ball.vy *= -1;
-    ball.y = ball.y < rect.y + rect.height / 2 ? rect.y - ball.radius - 0.5 : rect.y + rect.height + ball.radius + 0.5;
-    return;
-  }
-
-  const minOverlap = Math.min(overlapLeft, overlapRight, overlapTop, overlapBottom);
-  if (minOverlap === overlapLeft || minOverlap === overlapRight) {
-    ball.vx *= -1;
-    ball.x = ball.x < rect.x + rect.width / 2 ? rect.x - ball.radius - 0.5 : rect.x + rect.width + ball.radius + 0.5;
-  } else {
-    ball.vy *= -1;
-    ball.y = ball.y < rect.y + rect.height / 2 ? rect.y - ball.radius - 0.5 : rect.y + rect.height + ball.radius + 0.5;
-  }
-}
-
 /** Finds alive bricks close enough to be affected by an explosion brick. */
 function getExplosionNeighbors(source: Brick): Brick[] {
   const radius = Math.max(source.width, source.height) * 1.65 * state.run.modifiers.explosionRadiusMultiplier;
@@ -1378,8 +995,8 @@ function damageBrick(
   hitY: number,
   flightMultiplier = 1,
   isChainDamage = false,
-): void {
-  if (brick.hits <= 0) return;
+): number {
+  if (brick.hits <= 0) return 0;
 
   brick.hits -= 1;
   playSound(brick.hits > 0 ? "hard" : "brick");
@@ -1400,12 +1017,12 @@ function damageBrick(
       advanceMission("goldBricks", 1, hitX, hitY, now);
     }
 
-    if (brick.type === "explosive" || brick.type === "gold" || brick.type === "regen") {
+    if (brick.type === "explosive" || brick.type === "gold" || brick.type === "regen" || brick.type === "steel") {
       advanceMission("specialBricks", 1, hitX, hitY, now);
     }
 
     if (brick.type === "explosive" && !isChainDamage) {
-      triggerExplosionBrick(brick, now);
+      points += triggerExplosionBrick(brick, now);
     }
   } else {
     points = Math.round(5 * multiplier);
@@ -1416,22 +1033,27 @@ function damageBrick(
   }
 
   setHighScore(state.score);
-  spawnFloatingScoreText(hitX, hitY, points, now, comboMultiplier > 1 ? `+${points} x${comboMultiplier.toFixed(1)}` : undefined);
+  if (!isChainDamage) {
+    spawnFloatingScoreText(hitX, hitY, points, now);
+  }
   syncHud();
   syncEffectsPanel(now);
 
   if (state.bricksRemaining <= 0) {
     handleLevelClear();
   }
+
+  return points;
 }
 
 /** Damages nearby bricks once when an explosive brick is destroyed. */
-function triggerExplosionBrick(source: Brick, now: number): void {
+function triggerExplosionBrick(source: Brick, now: number): number {
   playSound("laser");
   spawnFloatingScoreText(source.x + source.width / 2, source.y, 0, now, "BOOM");
 
+  let explosionPoints = 0;
   for (const neighbor of getExplosionNeighbors(source)) {
-    damageBrick(
+    explosionPoints += damageBrick(
       neighbor,
       now,
       neighbor.x + neighbor.width / 2,
@@ -1440,6 +1062,8 @@ function triggerExplosionBrick(source: Brick, now: number): void {
       true,
     );
   }
+
+  return explosionPoints;
 }
 
 /**
@@ -1621,11 +1245,10 @@ function updateBalls(now: number): void {
       if (state.effects.stickyActive) {
         attachBallToPaddle(ball);
       } else {
-        const hitPoint = (ball.x - (paddle.x + paddle.width / 2)) / (paddle.width / 2);
-        const angle = clamp(hitPoint, -1, 1) * 1.15;
-        const speed = getBaseBallSpeed() * getBallSpeedFactor();
-        ball.vx = Math.sin(angle) * speed;
-        ball.vy = -Math.cos(angle) * speed;
+        const speed = getTargetBallSpeed(ball);
+        const bounce = getPaddleBounceVelocity(ball.x, paddle, speed);
+        ball.vx = bounce.vx;
+        ball.vy = bounce.vy;
         ball.y = paddle.y - ball.radius - 1;
       }
 
@@ -1636,7 +1259,7 @@ function updateBalls(now: number): void {
       if (state.effects.shieldHits > 0) {
         state.effects.shieldHits -= 1;
         ball.y = SHIELD_Y - ball.radius - 1;
-        ball.vy = -Math.abs(ball.vy || getBaseBallSpeed() * getBallSpeedFactor());
+        ball.vy = -Math.abs(ball.vy || getTargetBallSpeed(ball));
         syncEffectsPanel(now);
         playSound("paddle");
       } else {
@@ -1709,15 +1332,16 @@ function updateLasers(now: number): void {
 
 /** Creates a floating score label near the latest impact point. */
 function spawnFloatingScoreText(x: number, y: number, points: number, now: number, label?: string): void {
+  if (points === 0) return;
+
   const canvasRect = canvas.getBoundingClientRect();
   const pop = document.createElement("span");
   pop.className = "score-pop";
-  const signedPoints = points > 0 ? `+${points}` : String(points);
-  pop.textContent = label ?? signedPoints;
+  const signedPoints = points > 0 ? `+${points.toLocaleString("de-DE")}` : points.toLocaleString("de-DE");
+  pop.textContent = signedPoints;
+  pop.ariaLabel = label ?? pop.textContent;
   if (points < 0) {
     pop.classList.add("score-pop--penalty");
-  } else if (points === 0 || label?.includes("Combo")) {
-    pop.classList.add("score-pop--combo");
   }
   pop.style.left = `${(clamp(x, 28, W - 28) / W) * canvasRect.width}px`;
   pop.style.top = `${(clamp(y, 28, H - 28) / H) * canvasRect.height}px`;
@@ -1865,8 +1489,26 @@ function loop(now?: number): void {
   }
 
   syncEffectsPanel(currentTime);
+  syncPaddleOverlay();
   const alpha = frameAccumulator / FIXED_STEP_MS;
-  drawScene(alpha);
+  renderScene({
+    ctx,
+    width: W,
+    height: H,
+    shieldY: SHIELD_Y,
+    backgroundGradient,
+    bricks,
+    balls,
+    lasers,
+    powerUps: state.powerUps,
+    paddle,
+    alpha,
+    phase: state.phase,
+    inputMode: state.inputMode,
+    pointerInsideStage: state.pointerInsideStage,
+    activePointerType,
+    shieldHits: state.effects.shieldHits,
+  });
   requestAnimationFrame(loop);
 }
 
@@ -1916,9 +1558,7 @@ function handleKeyup(event: KeyboardEvent): void {
 /** Converts a browser client X position into canvas space and places the paddle there immediately. */
 function setPaddleFromClientX(clientX: number): void {
   state.inputMode = "mouse";
-  const rect = canvas.getBoundingClientRect();
-  const scaleX = canvas.width / rect.width;
-  const x = (clientX - rect.left) * scaleX;
+  const x = (clientX - canvasBounds.left) * canvasScaleX;
   paddle.x = clamp(x - paddle.width / 2, 18, W - paddle.width - 18);
 
   for (const ball of balls) {
@@ -1926,11 +1566,14 @@ function setPaddleFromClientX(clientX: number): void {
       placeBallOnPaddle(ball);
     }
   }
+
+  syncPaddleOverlay();
 }
 
 /** Handles pointer presses for direct paddle control, launching balls and firing lasers. */
 function handlePointerDown(event: PointerEvent): void {
   ensureAudio();
+  activePointerType = event.pointerType;
   state.pointerInsideStage = true;
   syncStageCursor();
   setPaddleFromClientX(event.clientX);
@@ -1950,15 +1593,31 @@ function handlePointerDown(event: PointerEvent): void {
 
 /** Keeps the paddle directly bound to the pointer position. */
 function handlePointerMove(event: PointerEvent): void {
-  if (!state.pointerInsideStage) {
+  activePointerType = event.pointerType;
+  state.pointerInsideStage = true;
+  syncStageCursor();
+  setPaddleFromClientX(event.clientX);
+}
+
+/** Bridges pointerrawupdate's loose Event typing to the normal pointer handler. */
+function handlePointerRawUpdate(event: Event): void {
+  if (event instanceof PointerEvent) {
+    activePointerType = event.pointerType;
     state.pointerInsideStage = true;
     syncStageCursor();
+    setPaddleFromClientX(event.clientX);
   }
+}
+
+/** Mirrors mouse motion into the same strict paddle-control path. */
+function handleMouseMove(event: MouseEvent): void {
+  if (!state.pointerInsideStage) return;
   setPaddleFromClientX(event.clientX);
 }
 
 /** Marks whether the system pointer is currently over the playable stage. */
 function handleStagePointerEnter(): void {
+  refreshCanvasMetrics();
   state.pointerInsideStage = true;
   syncStageCursor();
 }
@@ -1967,6 +1626,7 @@ function handleStagePointerEnter(): void {
 function handleStagePointerLeave(): void {
   state.pointerInsideStage = false;
   syncStageCursor();
+  syncPaddleOverlay();
 }
 
 /** Pointer release needs no extra cleanup because the last paddle position should remain active. */
@@ -2000,7 +1660,11 @@ function handleScoreSubmit(event: SubmitEvent): void {
   if (pendingLeaderboardScore === null) return;
 
   const name = sanitizePlayerName(playerNameInput.value);
-  addLeaderboardEntry(name, pendingLeaderboardScore);
+  leaderboard = addLeaderboardEntry(leaderboard, name, pendingLeaderboardScore);
+  setHighScore(leaderboard[0]?.score ?? state.highScore);
+  saveLeaderboard(leaderboard);
+  renderLeaderboard();
+  syncHud();
   saveLastPlayerName(name);
   hideLeaderboardSubmit();
 }
@@ -2015,6 +1679,97 @@ function togglePauseFromButton(): void {
   }
 }
 
+type MobileFullscreenDocument = Document & {
+  webkitExitFullscreen?: () => Promise<void> | void;
+  webkitFullscreenElement?: Element | null;
+};
+
+type MobileFullscreenElement = HTMLElement & {
+  webkitRequestFullscreen?: () => Promise<void> | void;
+};
+
+/** Returns the active fullscreen element across standard and older mobile browser APIs. */
+function getFullscreenElement(): Element | null {
+  const mobileDocument = document as MobileFullscreenDocument;
+  return document.fullscreenElement ?? mobileDocument.webkitFullscreenElement ?? null;
+}
+
+/** Applies the CSS focus mode, which also acts as a fallback when native fullscreen is unavailable. */
+function setMobileFocusMode(active: boolean): void {
+  stage.classList.toggle("mobile-focus-mode", active);
+  document.documentElement.classList.toggle("mobile-game-focus", active);
+  mobileFullscreenButton.setAttribute("aria-pressed", String(active));
+  mobileFullscreenButton.setAttribute(
+    "aria-label",
+    active ? "Vollbildmodus beenden" : "Spielfenster im Vollbild anzeigen",
+  );
+  mobileFullscreenLabel.textContent = active ? "Beenden" : "Vollbild";
+  requestAnimationFrame(refreshCanvasMetrics);
+}
+
+/** Best-effort landscape lock; unsupported browsers simply keep the current orientation. */
+async function lockMobileLandscape(): Promise<void> {
+  const orientation = screen.orientation as ScreenOrientation & {
+    lock?: (orientation: string) => Promise<void>;
+  };
+
+  try {
+    await orientation.lock?.("landscape");
+  } catch {
+    // Orientation locking is optional and commonly unavailable on iPhone.
+  }
+}
+
+/** Opens the game-focused mobile layout and requests native fullscreen where supported. */
+async function enterMobileFocusMode(): Promise<void> {
+  setMobileFocusMode(true);
+  const fullscreenStage = stage as MobileFullscreenElement;
+
+  try {
+    if (stage.requestFullscreen) {
+      await stage.requestFullscreen();
+    } else {
+      await fullscreenStage.webkitRequestFullscreen?.();
+    }
+  } catch {
+    // Keep the fixed-position CSS fallback active when native fullscreen is denied.
+  }
+
+  await lockMobileLandscape();
+}
+
+/** Leaves native fullscreen and always restores the normal page layout. */
+async function exitMobileFocusMode(): Promise<void> {
+  const mobileDocument = document as MobileFullscreenDocument;
+
+  try {
+    if (document.fullscreenElement) {
+      await document.exitFullscreen();
+    } else if (mobileDocument.webkitFullscreenElement) {
+      await mobileDocument.webkitExitFullscreen?.();
+    }
+  } finally {
+    screen.orientation.unlock?.();
+    setMobileFocusMode(false);
+  }
+}
+
+function toggleMobileFocusMode(): void {
+  if (stage.classList.contains("mobile-focus-mode")) {
+    void exitMobileFocusMode();
+  } else {
+    void enterMobileFocusMode();
+  }
+}
+
+/** Keeps browser-native escape gestures in sync with the CSS fallback state. */
+function handleFullscreenChange(): void {
+  if (!getFullscreenElement() && stage.classList.contains("mobile-focus-mode")) {
+    screen.orientation.unlock?.();
+    setMobileFocusMode(false);
+  }
+}
+
 window.addEventListener("keydown", handleKeydown);
 window.addEventListener("keyup", handleKeyup);
 window.addEventListener("blur", () => {
@@ -2023,20 +1778,29 @@ window.addEventListener("blur", () => {
 window.addEventListener("visibilitychange", () => {
   if (document.hidden && state.phase === "playing") pauseGame();
 });
+window.addEventListener("resize", refreshCanvasMetrics);
+window.addEventListener("scroll", refreshCanvasMetrics, { passive: true });
+window.addEventListener("mousemove", handleMouseMove);
 canvas.addEventListener("pointerdown", handlePointerDown);
 canvas.addEventListener("pointermove", handlePointerMove);
+canvas.addEventListener("pointerrawupdate", handlePointerRawUpdate);
 stage.addEventListener("pointerenter", handleStagePointerEnter);
 stage.addEventListener("pointerleave", handleStagePointerLeave);
 canvas.addEventListener("pointerup", handlePointerUp);
 canvas.addEventListener("pointerleave", handlePointerUp);
 actionButton.addEventListener("click", handleActionClick);
 pauseButton.addEventListener("click", togglePauseFromButton);
+mobilePauseButton.addEventListener("click", togglePauseFromButton);
+mobileFullscreenButton.addEventListener("click", toggleMobileFocusMode);
+document.addEventListener("fullscreenchange", handleFullscreenChange);
+document.addEventListener("webkitfullscreenchange", handleFullscreenChange);
 scoreSubmitForm.addEventListener("submit", handleScoreSubmit);
 upgradeChoices.addEventListener("click", handleUpgradeChoiceClick);
 
 showTitleScreen();
 renderLeaderboard();
 syncHud();
+refreshCanvasMetrics();
 resetBallsOnPaddle();
 syncEffectsPanel(performance.now());
 loop();

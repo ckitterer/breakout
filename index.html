@@ -2,7 +2,7 @@
 <html lang="de">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Breakout</title>
   </head>
   <body>
@@ -51,6 +51,36 @@
 
       <section class="stage">
         <canvas id="game" width="900" height="600" aria-label="Breakout Spiel"></canvas>
+        <button
+          id="mobileFullscreenButton"
+          class="mobile-fullscreen-button"
+          type="button"
+          aria-pressed="false"
+          aria-label="Spielfenster im Vollbild anzeigen"
+        >
+          <span aria-hidden="true">&#x26F6;</span>
+          <span id="mobileFullscreenLabel">Vollbild</span>
+        </button>
+        <section class="mobile-game-hud" aria-label="Kompakter Spielstatus">
+          <div><span>Punkte</span><strong id="mobileScore">0</strong></div>
+          <div><span>Leben</span><strong id="mobileLives">3</strong></div>
+          <div><span>Level</span><strong id="mobileLevel">1</strong></div>
+          <div><span>Combo</span><strong id="mobileCombo">x1.0</strong></div>
+          <button id="mobilePauseButton" type="button">Pause</button>
+        </section>
+        <section class="mobile-game-status" aria-label="Mission und aktive Power-Ups">
+          <div class="mobile-mission">
+            <span class="label">Mission</span>
+            <strong id="mobileMissionTitle">Bereit</strong>
+            <span id="mobileMissionProgress">0 / 0</span>
+          </div>
+          <div class="mobile-effects">
+            <span class="label">Power-Ups</span>
+            <strong id="mobileEffectsSummary">Keine aktiv</strong>
+          </div>
+        </section>
+        <p class="mobile-rotate-hint">Fuer ein grosses Spielfeld bitte das Geraet drehen.</p>
+        <div id="paddleOverlay" class="paddle-overlay" aria-hidden="true"></div>
         <div id="scorePopLayer" class="score-pop-layer" aria-hidden="true"></div>
         <div id="overlay" class="overlay hidden" role="status" aria-live="polite">
           <h1 id="overlayTitle">Game Over</h1>

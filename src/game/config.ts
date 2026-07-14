@@ -1,5 +1,4 @@
-export const STORAGE_KEY = "breakout.highScore";
-export const MAX_LEVELS = 8;
+export const MAX_LEVELS = 12;
 export const FIXED_STEP_MS = 1000 / 60;
 export const MAX_FRAME_MS = 40;
 export const MAX_STEPS_PER_FRAME = 2;

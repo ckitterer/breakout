@@ -25,7 +25,7 @@ export type TimedEffectType =
   | "score"
   | "slowDrops";
 
-export type BrickType = "normal" | "hard" | "explosive" | "gold" | "regen";
+export type BrickType = "normal" | "hard" | "steel" | "explosive" | "gold" | "regen";
 
 export type Brick = {
   x: number;
@@ -154,6 +154,7 @@ export type GameState = {
   level: number;
   eliteLevel: boolean;
   bricksRemaining: number;
+  totalBricksInLevel: number;
   inputMode: InputMode;
   keys: {
     left: boolean;
