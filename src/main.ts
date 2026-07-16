@@ -10,9 +10,35 @@ import {
 } from "./game/config";
 import { ensureAudio, playSound } from "./game/audio";
 import { createComboState, expireCombo, registerComboHit, resetCombo } from "./game/combo";
+import { getDevelopmentStartLevel } from "./game/devStart";
+import {
+  BOSS_BALL_DAMAGE,
+  BOSS_BALL_HIT_COOLDOWN_MS,
+  BOSS_GIANT_BALL_DAMAGE,
+  BOSS_LASER_DAMAGE,
+  BOSS_RANDOM_DROP_CHANCE,
+  BOSS_RANDOM_DROP_COOLDOWN_MS,
+  BOSS_ATTACK_WARNING_MS,
+  createBoss,
+  damageBoss as applyBossDamage,
+  damageBossArmor as applyBossArmorDamage,
+  getBossAttackIntervalMs,
+  getBossAttackLaneCount,
+  isBossLevel,
+  isBossVulnerable,
+  updateBossMovement,
+} from "./game/boss";
 import { circleIntersectsRect, getPaddleBounceVelocity, reflectBallFromRect } from "./game/collision";
 import { createMissionForLevel, getMissionProgressLabel, recordMissionProgress } from "./game/missions";
 import { powerUpCatalog } from "./game/powerups";
+import {
+  getComboResonanceExtension,
+  getCoreChargeMultiplier,
+  getCryoLaserDamage,
+  getShieldComboExtension,
+  getSynergyPowerUpDropChance,
+  registerThresholdSynergyHit,
+} from "./game/synergies";
 import { buildLevel, isLatePhaseLevel } from "./game/levelBuilder";
 import {
   addLeaderboardEntry,
@@ -27,9 +53,13 @@ import {
   saveLeaderboard,
 } from "./game/persistence";
 import { renderScene } from "./game/renderer";
-import { applyUpgrade, chooseUpgradeOptions, createRunState } from "./game/upgrades";
+import type { ExplosionEffect } from "./game/renderer";
+import { applyUpgrade, chooseUpgradeOptions, createRunState, getRunBuildSummary } from "./game/upgrades";
 import type {
   Ball,
+  BossArmorPlate,
+  BossAttackWarning,
+  BossProjectile,
   Brick,
   EffectState,
   GameState,
@@ -57,6 +87,7 @@ const missionRewardEl = document.getElementById("missionReward") as HTMLElement;
 const missionProgressEl = document.getElementById("missionProgress") as HTMLElement;
 const missionProgressBar = document.getElementById("missionProgressBar") as HTMLDivElement;
 const effectsPanel = document.getElementById("effectsPanel") as HTMLDivElement;
+const buildSummaryEl = document.getElementById("buildSummary") as HTMLElement;
 const leaderboardList = document.getElementById("leaderboardList") as HTMLOListElement;
 const scorePopLayer = document.getElementById("scorePopLayer") as HTMLDivElement;
 const overlay = document.getElementById("overlay") as HTMLDivElement;
@@ -78,6 +109,8 @@ const mobileComboEl = document.getElementById("mobileCombo") as HTMLElement;
 const mobileMissionTitleEl = document.getElementById("mobileMissionTitle") as HTMLElement;
 const mobileMissionProgressEl = document.getElementById("mobileMissionProgress") as HTMLElement;
 const mobileEffectsSummaryEl = document.getElementById("mobileEffectsSummary") as HTMLElement;
+const missionPanelCandidate = missionTitleEl.closest(".mission-wrapper") as HTMLElement | null;
+const mobileMissionPanelCandidate = mobileMissionTitleEl.closest(".mobile-mission") as HTMLElement | null;
 
 if (
   !(canvas instanceof HTMLCanvasElement) ||
@@ -96,7 +129,10 @@ if (
   !missionRewardEl ||
   !missionProgressEl ||
   !missionProgressBar ||
+  !missionPanelCandidate ||
+  !mobileMissionPanelCandidate ||
   !effectsPanel ||
+  !buildSummaryEl ||
   !leaderboardList ||
   !scorePopLayer ||
   !overlay ||
@@ -121,6 +157,9 @@ if (
 ) {
   throw new Error("Required game elements are missing");
 }
+
+const missionPanel = missionPanelCandidate;
+const mobileMissionPanel = mobileMissionPanelCandidate;
 
 const stage = stageCandidate;
 
@@ -156,6 +195,7 @@ const state: GameState = {
   eliteLevel: false,
   bricksRemaining: 0,
   totalBricksInLevel: 0,
+  boss: null,
   inputMode: "mouse",
   keys: {
     left: false,
@@ -201,15 +241,20 @@ const paddle = {
 const balls: Ball[] = [];
 const bricks: Brick[] = [];
 const lasers: LaserBolt[] = [];
+const bossAttackWarnings: BossAttackWarning[] = [];
+const bossProjectiles: BossProjectile[] = [];
+const explosionEffects: ExplosionEffect[] = [];
 let leaderboard = loadLeaderboard(state.highScore);
 state.highScore = Math.max(state.highScore, leaderboard[0]?.score ?? 0);
 
 let frameAccumulator = 0;
 let cursorHidden = false;
 let lastEffectsPanelSignature = "";
+let lastBuildSummary = "";
 let lastEffectsPanelUpdateAt = -Infinity;
 let lastComboSignature = "";
 let lastMissionSignature = "";
+let missionFeedbackTimer: number | undefined;
 let pendingLeaderboardScore: number | null = null;
 let canvasBounds = canvas.getBoundingClientRect();
 let canvasScaleX = canvas.width / Math.max(canvasBounds.width, 1);
@@ -295,6 +340,10 @@ function createBall(attachOffsetX = 0): Ball {
     attachOffsetX,
     bricksHitSincePaddle: 0,
     launchedAt: 0,
+    bossHitCooldownUntil: 0,
+    piercingHitsSinceExplosion: 0,
+    chargeStartedAt: 0,
+    chargeDamageMultiplier: 1,
   };
 }
 
@@ -310,6 +359,9 @@ function getBallSpeedFactor(): number {
 
 /** Returns how far the current level has progressed based on destroyed bricks. */
 function getLevelClearRatio(): number {
+  if (state.boss) {
+    return clamp(1 - state.boss.hp / state.boss.maxHp, 0, 1);
+  }
   if (state.totalBricksInLevel <= 0) return 0;
   return clamp(1 - state.bricksRemaining / state.totalBricksInLevel, 0, 1);
 }
@@ -359,7 +411,9 @@ function setHighScore(score: number): void {
 
 /** Synchronizes the numeric HUD values. */
 function syncHud(): void {
-  const levelLabel = isLatePhaseLevel(state.level)
+  const levelLabel = isBossLevel(state.level)
+    ? `${state.level} Boss`
+    : isLatePhaseLevel(state.level)
     ? `${state.level} Finale`
     : state.eliteLevel
       ? `${state.level} Elite`
@@ -377,7 +431,16 @@ function syncHud(): void {
   mobilePauseButton.disabled = pauseButton.disabled;
   syncComboHud(performance.now());
   syncMissionHud();
+  syncBuildHud();
   syncStageCursor();
+}
+
+/** Updates the compact overview of the current run's strongest upgrade directions. */
+function syncBuildHud(): void {
+  const summary = getRunBuildSummary(state.run);
+  if (summary === lastBuildSummary) return;
+  buildSummaryEl.textContent = summary;
+  lastBuildSummary = summary;
 }
 
 /** Updates the visible combo state without touching the DOM when nothing changed. */
@@ -442,6 +505,25 @@ function syncMissionHud(): void {
   lastMissionSignature = signature;
 }
 
+/** Briefly highlights both mission panels so a completed objective is visible immediately. */
+function flashMissionCompletion(): void {
+  if (missionFeedbackTimer !== undefined) {
+    window.clearTimeout(missionFeedbackTimer);
+  }
+
+  for (const panel of [missionPanel, mobileMissionPanel]) {
+    panel.classList.remove("mission-panel--complete");
+    void panel.offsetWidth;
+    panel.classList.add("mission-panel--complete");
+  }
+
+  missionFeedbackTimer = window.setTimeout(() => {
+    missionPanel.classList.remove("mission-panel--complete");
+    mobileMissionPanel.classList.remove("mission-panel--complete");
+    missionFeedbackTimer = undefined;
+  }, 760);
+}
+
 /** Records mission progress and pays the reward once the current objective is complete. */
 function advanceMission(kind: MissionKind, value = 1, x = W / 2, y = H / 2, now = performance.now()): void {
   const completedNow = recordMissionProgress(state.mission, kind, value);
@@ -451,14 +533,20 @@ function advanceMission(kind: MissionKind, value = 1, x = W / 2, y = H / 2, now 
   }
 
   if (!state.mission.rewarded) {
+    const completedMissionId = state.mission.definition.id;
     const reward = Math.round(state.mission.definition.rewardScore * state.run.modifiers.missionRewardMultiplier);
     state.score += reward;
     state.mission.rewarded = true;
     setHighScore(state.score);
     spawnFloatingScoreText(x, y, reward, now, "Mission +".concat(String(reward)));
-    playSound("power");
+    spawnFloatingScoreText(x, y - 24, 0, now, "Mission geschafft");
+    flashMissionCompletion();
+    playSound("mission");
+    state.mission = createMissionForLevel(state.level, [completedMissionId]);
+    lastMissionSignature = "";
   }
 
+  syncMissionHud();
   syncHud();
 }
 
@@ -669,17 +757,25 @@ function showUpgradeChoices(): void {
     const card = document.createElement("button");
     const rarity = document.createElement("span");
     const title = document.createElement("strong");
+    const requirement = document.createElement("span");
     const description = document.createElement("span");
 
     card.type = "button";
-    card.className = `upgrade-card upgrade-card--${upgrade.rarity}`;
+    card.className = `upgrade-card upgrade-card--${upgrade.rarity}${upgrade.synergy ? " upgrade-card--synergy" : ""}`;
     card.dataset.upgradeId = upgrade.id;
     rarity.className = "upgrade-rarity";
-    rarity.textContent = upgrade.rarity;
+    rarity.textContent = upgrade.synergy ? `Synergie · ${upgrade.rarity}` : upgrade.rarity;
     title.textContent = upgrade.title;
+    requirement.className = "upgrade-requirement";
+    requirement.textContent = upgrade.requirementLabel ? `Aktiv durch: ${upgrade.requirementLabel}` : "";
+    description.className = "upgrade-description";
     description.textContent = upgrade.description;
 
-    card.append(rarity, title, description);
+    card.append(rarity, title);
+    if (upgrade.requirementLabel) {
+      card.append(requirement);
+    }
+    card.append(description);
     upgradeChoices.append(card);
   }
 
@@ -751,6 +847,25 @@ function syncTimedEffects(now: number): void {
   state.effects.piercingActive = isEffectActive(state.effects.piercingUntil, now);
   state.effects.scoreActive = isEffectActive(state.effects.scoreUntil, now);
   state.effects.slowDropsActive = isEffectActive(state.effects.slowDropsUntil, now);
+  syncCoreCharge(now);
+}
+
+/** Starts or cancels Core Charge on balls currently held by Sticky Paddle. */
+function syncCoreCharge(now: number): void {
+  const canCharge =
+    state.run.modifiers.stickyGiantMaxDamageMultiplier > 1 &&
+    state.effects.stickyActive &&
+    state.effects.giantActive;
+
+  for (const ball of balls) {
+    if (!ball.attached) continue;
+    if (canCharge && ball.chargeStartedAt <= 0) {
+      ball.chargeStartedAt = now;
+    } else if (!canCharge) {
+      ball.chargeStartedAt = 0;
+      ball.chargeDamageMultiplier = 1;
+    }
+  }
 }
 
 /** Returns the current base ball speed for the active level. */
@@ -799,10 +914,29 @@ function launchAttachedBalls(): void {
 
   const launchDirection = Math.random() < 0.5 ? -1 : 1;
   const centerIndex = (attachedBalls.length - 1) / 2;
+  const now = performance.now();
 
   for (let index = 0; index < attachedBalls.length; index += 1) {
+    const ball = attachedBalls[index];
     const spread = (index - centerIndex) * 0.18;
-    launchBall(attachedBalls[index], launchDirection, spread);
+    if (ball.chargeStartedAt > 0) {
+      const chargeMs = now - ball.chargeStartedAt;
+      ball.chargeDamageMultiplier = getCoreChargeMultiplier(
+        chargeMs,
+        state.run.modifiers.stickyGiantMaxDamageMultiplier,
+      );
+      if (ball.chargeDamageMultiplier > 1.05) {
+        spawnFloatingScoreText(
+          ball.x,
+          ball.y - 18,
+          0,
+          now,
+          `Kernladung x${ball.chargeDamageMultiplier.toFixed(1)}`,
+        );
+      }
+    }
+    ball.chargeStartedAt = 0;
+    launchBall(ball, launchDirection, spread);
   }
 
   playSound("start");
@@ -841,6 +975,7 @@ function loadLevelBricks(levelNumber: number): void {
   bricks.length = 0;
   bricks.push(...result.bricks);
   state.eliteLevel = result.eliteLevel;
+  state.boss = result.bossLevel ? createBoss(W, performance.now()) : null;
   state.bricksRemaining = bricks.length;
   state.totalBricksInLevel = bricks.length;
 }
@@ -848,6 +983,12 @@ function loadLevelBricks(levelNumber: number): void {
 /** Resets transient round state while preserving run-level progress such as score and level. */
 function resetRoundState(): void {
   resetPowerUps();
+  bossAttackWarnings.length = 0;
+  bossProjectiles.length = 0;
+  explosionEffects.length = 0;
+  if (state.boss) {
+    state.boss.nextAttackAt = performance.now() + 1800;
+  }
   state.effects.shieldHits = state.run.modifiers.startingShieldHits;
   paddle.x = (W - paddle.width) / 2;
   clampPaddle();
@@ -859,7 +1000,7 @@ function startNewGame(): void {
   state.phase = "playing";
   state.score = 0;
   state.lives = 3;
-  state.level = 1;
+  state.level = getDevelopmentStartLevel(window.location.search, import.meta.env.DEV);
   state.combo = createComboState();
   state.run = createRunState();
   state.mission = createMissionForLevel(state.level);
@@ -881,7 +1022,9 @@ function startLevel(levelNumber: number): void {
   loadLevelBricks(state.level);
   resetRoundState();
   hideOverlay();
-  if (isLatePhaseLevel(levelNumber)) {
+  if (isBossLevel(levelNumber)) {
+    spawnFloatingScoreText(W / 2, 58, 0, performance.now(), "Boss: Der Kern");
+  } else if (isLatePhaseLevel(levelNumber)) {
     spawnFloatingScoreText(W / 2, 58, 0, performance.now(), "Finalphase");
   } else if (state.eliteLevel) {
     spawnFloatingScoreText(W / 2, 58, 0, performance.now(), "Elite: Sprengkammer");
@@ -995,10 +1138,11 @@ function damageBrick(
   hitY: number,
   flightMultiplier = 1,
   isChainDamage = false,
+  damageAmount = 1,
 ): number {
   if (brick.hits <= 0) return 0;
 
-  brick.hits -= 1;
+  brick.hits -= damageAmount;
   playSound(brick.hits > 0 ? "hard" : "brick");
 
   const comboMultiplier = isChainDamage ? state.combo.multiplier : registerCombo(now, hitX, hitY);
@@ -1039,17 +1183,345 @@ function damageBrick(
   syncHud();
   syncEffectsPanel(now);
 
-  if (state.bricksRemaining <= 0) {
+  if (!state.boss && state.bricksRemaining <= 0) {
     handleLevelClear();
   }
 
   return points;
 }
 
+/** Applies a scored hit to the level 12 boss and finishes the run on defeat. */
+function damageBossTarget(
+  amount: number,
+  now: number,
+  hitX: number,
+  hitY: number,
+  flightMultiplier = 1,
+  registerHit = true,
+): void {
+  const boss = state.boss;
+  if (!boss || boss.defeated) return;
+
+  if (!isBossVulnerable(boss)) {
+    spawnFloatingScoreText(hitX, hitY, 0, now, "Panzerung aktiv");
+    playSound("hard");
+    return;
+  }
+
+  const previousHp = boss.hp;
+  const previousPhase = boss.phase;
+  const defeatedNow = applyBossDamage(boss, amount);
+  const appliedDamage = previousHp - boss.hp;
+  if (registerHit) {
+    registerCombo(now, hitX, hitY);
+  }
+  const points = Math.round(appliedDamage * 25 * getScoreMultiplier() * flightMultiplier);
+  state.score += points;
+  setHighScore(state.score);
+  spawnFloatingScoreText(hitX, hitY, points, now);
+  playSound(defeatedNow ? "level" : "hard");
+
+  if (
+    registerHit &&
+    !defeatedNow &&
+    now - boss.lastRandomDropAt >= BOSS_RANDOM_DROP_COOLDOWN_MS &&
+    spawnPowerUpAt(boss.x + boss.width / 2, boss.y + boss.height, BOSS_RANDOM_DROP_CHANCE)
+  ) {
+    boss.lastRandomDropAt = now;
+    spawnFloatingScoreText(boss.x + boss.width / 2, boss.y + boss.height, 0, now, "Power-Up");
+  }
+
+  if (!defeatedNow && boss.phase !== previousPhase) {
+    boss.nextAttackAt = now + 1200;
+    spawnPowerUpAt(boss.x + boss.width / 2, boss.y + boss.height);
+    spawnFloatingScoreText(boss.x + boss.width / 2, boss.y, 0, now, `Phase ${boss.phase}`);
+    playSound("power");
+    if (boss.phase === 3) {
+      spawnBossGuardBricks(now);
+    }
+  }
+
+  syncHud();
+
+  if (defeatedNow) {
+    bossAttackWarnings.length = 0;
+    bossProjectiles.length = 0;
+    state.phase = "bossDefeated";
+    breakCombo();
+    spawnFloatingScoreText(boss.x + boss.width / 2, boss.y + boss.height / 2, 0, now, "Kern zerstoert");
+    spawnBossDefeatExplosions(boss.x + boss.width / 2, boss.y + boss.height / 2, now);
+    syncHud();
+    window.setTimeout(() => {
+      if (state.phase === "bossDefeated") {
+        handleLevelClear();
+      }
+    }, 850);
+  }
+}
+
+/** Damages one orbiting armor plate and rewards breaking it with a power-up. */
+function damageBossArmorTarget(
+  plate: BossArmorPlate,
+  amount: number,
+  now: number,
+  hitX: number,
+  hitY: number,
+  flightMultiplier = 1,
+  registerHit = true,
+): void {
+  const boss = state.boss;
+  if (!boss || plate.destroyed) return;
+
+  const previousHp = plate.hp;
+  const destroyedNow = applyBossArmorDamage(plate, amount);
+  const appliedDamage = previousHp - plate.hp;
+  if (registerHit) {
+    registerCombo(now, hitX, hitY);
+  }
+  const points = Math.round(appliedDamage * 18 * getScoreMultiplier() * flightMultiplier);
+  state.score += points;
+  setHighScore(state.score);
+  spawnFloatingScoreText(hitX, hitY, points, now);
+  playSound(destroyedNow ? "power" : "hard");
+
+  if (destroyedNow) {
+    spawnPowerUpAt(plate.x + plate.width / 2, plate.y + plate.height / 2);
+    spawnFloatingScoreText(hitX, hitY - 18, 0, now, "Panzerplatte zerstoert");
+    if (isBossVulnerable(boss)) {
+      spawnFloatingScoreText(boss.x + boss.width / 2, boss.y, 0, now, "Kern verwundbar");
+    }
+  }
+
+  syncHud();
+}
+
+/** Resolves one ball contact with the boss and limits piercing-ball repeat damage. */
+function collideBallWithBoss(ball: Ball, now: number): boolean {
+  const boss = state.boss;
+  if (!boss || boss.defeated) return false;
+
+  for (const plate of boss.armor) {
+    if (plate.destroyed || !circleIntersectsRect(ball.x, ball.y, ball.radius, plate)) continue;
+    if (now < ball.bossHitCooldownUntil) return true;
+
+    if (!state.effects.piercingActive) {
+      reflectBallFromRect(ball, plate);
+    }
+
+    ball.bossHitCooldownUntil = now + BOSS_BALL_HIT_COOLDOWN_MS;
+    const armorDamage =
+      (ball.radius >= GIANT_BALL_RADIUS ? BOSS_GIANT_BALL_DAMAGE : BOSS_BALL_DAMAGE) *
+      ball.chargeDamageMultiplier;
+    damageBossArmorTarget(
+      plate,
+      armorDamage,
+      now,
+      ball.x,
+      ball.y,
+      getFlightComboMultiplier(ball.bricksHitSincePaddle),
+    );
+    consumeCoreCharge(ball, ball.x, ball.y, now);
+    ball.bricksHitSincePaddle += 1;
+    return true;
+  }
+
+  if (!circleIntersectsRect(ball.x, ball.y, ball.radius, boss)) return false;
+  if (now < ball.bossHitCooldownUntil) return true;
+
+  if (!state.effects.piercingActive) {
+    reflectBallFromRect(ball, boss);
+  }
+
+  ball.bossHitCooldownUntil = now + BOSS_BALL_HIT_COOLDOWN_MS;
+  const damage =
+    (ball.radius >= GIANT_BALL_RADIUS ? BOSS_GIANT_BALL_DAMAGE : BOSS_BALL_DAMAGE) *
+    ball.chargeDamageMultiplier;
+  damageBossTarget(damage, now, ball.x, ball.y, getFlightComboMultiplier(ball.bricksHitSincePaddle));
+  consumeCoreCharge(ball, ball.x, ball.y, now);
+  ball.bricksHitSincePaddle += 1;
+  return true;
+}
+
+/** Adds a short guard row when the boss enters its final phase. */
+function spawnBossGuardBricks(now: number): void {
+  if (!state.boss || bricks.some((brick) => brick.hits > 0)) return;
+
+  const count = 5;
+  const width = 82;
+  const height = 20;
+  const gap = 12;
+  const startX = (W - (count * width + (count - 1) * gap)) / 2;
+  const guards: Brick[] = Array.from({ length: count }, (_, index) => {
+    const explosive = index === 1 || index === 3;
+    return {
+      x: startX + index * (width + gap),
+      y: 190,
+      width,
+      height,
+      hits: explosive ? 1 : 2,
+      maxHits: explosive ? 1 : 2,
+      color: explosive ? "#fb923c" : "#818cf8",
+      type: explosive ? "explosive" : "hard",
+      lastRegenAt: now,
+    };
+  });
+
+  bricks.push(...guards);
+  state.bricksRemaining += guards.length;
+  state.totalBricksInLevel += guards.length;
+}
+
+/** Builds a larger staggered explosion sequence for the defeated core. */
+function spawnBossDefeatExplosions(centerX: number, centerY: number, now: number): void {
+  const offsets = [
+    { x: -62, y: 8 },
+    { x: 0, y: -8 },
+    { x: 62, y: 10 },
+  ];
+
+  offsets.forEach((offset, effectIndex) => {
+    const maxRadius = 86;
+    const particles = Array.from({ length: 30 }, (_, index) => {
+      const normalized = (Math.sin((index + 3) * 43.17 + effectIndex * 19.4) * 43758.5453) % 1;
+      const seed = normalized < 0 ? normalized + 1 : normalized;
+      return {
+        angle: (index / 30) * Math.PI * 2 + seed * 0.2,
+        speed: maxRadius * (0.58 + seed * 0.48),
+        size: 3 + seed * 4,
+        rotation: seed * Math.PI,
+        spin: (seed - 0.5) * 4,
+        color: index % 4 === 0 ? "#fff7ed" : index % 3 === 0 ? "#facc15" : "#fb7185",
+      };
+    });
+
+    explosionEffects.push({
+      x: centerX + offset.x,
+      y: centerY + offset.y,
+      maxRadius,
+      startedAt: now + effectIndex * 110,
+      duration: 720,
+      particles,
+    });
+  });
+}
+
+/** Counts laser hits and releases the Overcharge synergy on every configured threshold. */
+function registerLaserSynergyHit(x: number, y: number, now: number): void {
+  const threshold = state.run.modifiers.laserExplosionEveryHits;
+  const result = registerThresholdSynergyHit(state.run.laserHitsSinceExplosion, threshold);
+  state.run.laserHitsSinceExplosion = result.nextHits;
+  if (!result.triggersExplosion) return;
+  triggerSynergyExplosion(x, y, now, "Ueberladung");
+}
+
+/** Counts Piercing brick hits per ball and releases the Hollow Point synergy on every fourth hit. */
+function registerPiercingSynergyHit(ball: Ball, x: number, y: number, now: number): void {
+  if (!state.effects.piercingActive) return;
+  const threshold = state.run.modifiers.piercingExplosionEveryHits;
+  const result = registerThresholdSynergyHit(ball.piercingHitsSinceExplosion, threshold);
+  ball.piercingHitsSinceExplosion = result.nextHits;
+  if (result.triggersExplosion) {
+    triggerSynergyExplosion(x, y, now, "Hohlspitze");
+  }
+}
+
+/** Consumes a stored Core Charge and emits a visual pressure wave at full power. */
+function consumeCoreCharge(ball: Ball, x: number, y: number, now: number): void {
+  const multiplier = ball.chargeDamageMultiplier;
+  ball.chargeDamageMultiplier = 1;
+  if (multiplier < state.run.modifiers.stickyGiantMaxDamageMultiplier - 0.05) return;
+
+  const maxRadius = 92;
+  const particles = Array.from({ length: 24 }, (_, index) => ({
+    angle: (index / 24) * Math.PI * 2,
+    speed: maxRadius * (0.72 + (index % 4) * 0.06),
+    size: index % 3 === 0 ? 4 : 2.5,
+    rotation: (index / 24) * Math.PI,
+    spin: index % 2 === 0 ? 2 : -2,
+    color: index % 3 === 0 ? "#fff7ed" : index % 2 === 0 ? "#fde68a" : "#f59e0b",
+  }));
+
+  explosionEffects.push({ x, y, maxRadius, startedAt: now, duration: 500, particles });
+  spawnFloatingScoreText(x, y - 20, 0, now, "Volle Kernladung");
+  playSound("power");
+}
+
+/** Creates a compact laser explosion and damages nearby targets once without adding extra combo hits. */
+function triggerSynergyExplosion(x: number, y: number, now: number, label: string): void {
+  const maxRadius = 72 * state.run.modifiers.explosionRadiusMultiplier;
+  const particles = Array.from({ length: 18 }, (_, index) => {
+    const seed = (Math.sin((index + 5) * 31.73 + x * 0.017 + y * 0.023) * 43758.5453) % 1;
+    const normalized = seed < 0 ? seed + 1 : seed;
+    return {
+      angle: (index / 18) * Math.PI * 2 + normalized * 0.24,
+      speed: maxRadius * (0.52 + normalized * 0.42),
+      size: 2 + normalized * 3,
+      rotation: normalized * Math.PI,
+      spin: (normalized - 0.5) * 3,
+      color: index % 3 === 0 ? "#f8fafc" : index % 2 === 0 ? "#c084fc" : "#67e8f9",
+    };
+  });
+
+  explosionEffects.push({ x, y, maxRadius, startedAt: now, duration: 420, particles });
+  playSound("laser");
+  spawnFloatingScoreText(x, y - 18, 0, now, label);
+
+  for (const brick of bricks) {
+    if (brick.hits <= 0) continue;
+    const centerX = brick.x + brick.width / 2;
+    const centerY = brick.y + brick.height / 2;
+    if (Math.hypot(centerX - x, centerY - y) > maxRadius) continue;
+    damageBrick(brick, now, centerX, centerY, 1, true);
+  }
+
+  const boss = state.boss;
+  if (!boss || boss.defeated) return;
+  for (const plate of boss.armor) {
+    if (plate.destroyed) continue;
+    const centerX = plate.x + plate.width / 2;
+    const centerY = plate.y + plate.height / 2;
+    if (Math.hypot(centerX - x, centerY - y) <= maxRadius) {
+      damageBossArmorTarget(plate, 1, now, centerX, centerY, 1, false);
+    }
+  }
+
+  const bossCenterX = boss.x + boss.width / 2;
+  const bossCenterY = boss.y + boss.height / 2;
+  if (isBossVulnerable(boss) && Math.hypot(bossCenterX - x, bossCenterY - y) <= maxRadius) {
+    damageBossTarget(1, now, bossCenterX, bossCenterY, 1, false);
+  }
+}
+
 /** Damages nearby bricks once when an explosive brick is destroyed. */
 function triggerExplosionBrick(source: Brick, now: number): number {
   playSound("laser");
-  spawnFloatingScoreText(source.x + source.width / 2, source.y, 0, now, "BOOM");
+  const centerX = source.x + source.width / 2;
+  const centerY = source.y + source.height / 2;
+  const maxRadius = Math.max(source.width, source.height) * 1.65 * state.run.modifiers.explosionRadiusMultiplier;
+  const particles = Array.from({ length: 22 }, (_, index) => {
+    const seed = Math.sin((source.x + 11) * 12.9898 + (source.y + 17) * 78.233 + index * 43.17) * 43758.5453;
+    const normalized = seed - Math.floor(seed);
+    const sizeSeed = Math.sin((source.x + 29) * 4.123 + (source.y + 7) * 9.731 + index * 12.41) * 43758.5453;
+    const normalizedSize = sizeSeed - Math.floor(sizeSeed);
+
+    return {
+      angle: (index / 22) * Math.PI * 2 + (normalized - 0.5) * 0.24,
+      speed: maxRadius * (0.52 + normalized * 0.5),
+      size: 2 + normalizedSize * 4,
+      rotation: normalized * Math.PI,
+      spin: (normalized - 0.5) * 3,
+      color: index % 4 === 0 ? "#fff7ed" : index % 3 === 0 ? "#facc15" : "#fb923c",
+    };
+  });
+
+  explosionEffects.push({
+    x: centerX,
+    y: centerY,
+    maxRadius,
+    startedAt: now,
+    duration: 460,
+    particles,
+  });
 
   let explosionPoints = 0;
   for (const neighbor of getExplosionNeighbors(source)) {
@@ -1082,7 +1554,17 @@ function collideBallWithBricks(ball: Ball, now: number): void {
       reflectBallFromRect(ball, brick);
     }
 
-    damageBrick(brick, now, hitX, hitY, getFlightComboMultiplier(ball.bricksHitSincePaddle));
+    damageBrick(
+      brick,
+      now,
+      hitX,
+      hitY,
+      getFlightComboMultiplier(ball.bricksHitSincePaddle),
+      false,
+      ball.chargeDamageMultiplier,
+    );
+    consumeCoreCharge(ball, hitX, hitY, now);
+    registerPiercingSynergyHit(ball, hitX, hitY, now);
     ball.bricksHitSincePaddle += 1;
 
     if (!state.effects.piercingActive) {
@@ -1093,8 +1575,18 @@ function collideBallWithBricks(ball: Ball, now: number): void {
 
 /** Randomly spawns a power-up from a destroyed brick. */
 function maybeSpawnPowerUp(brick: Brick): void {
-  const dropChance = Math.min(0.75, 0.3 + state.run.modifiers.powerUpDropChanceBonus);
-  if (Math.random() > dropChance) return;
+  const ordinaryChance = Math.min(0.75, 0.3 + state.run.modifiers.powerUpDropChanceBonus);
+  const dropChance = getSynergyPowerUpDropChance(
+    brick.type,
+    ordinaryChance,
+    state.run.modifiers.goldGuaranteedPowerUp,
+  );
+  spawnPowerUpAt(brick.x + brick.width / 2, brick.y + brick.height / 2, dropChance);
+}
+
+/** Spawns a weighted random power-up at an arena position when the chance succeeds. */
+function spawnPowerUpAt(x: number, y: number, dropChance = 1): boolean {
+  if (Math.random() > dropChance) return false;
 
   const pool: Array<{ type: PowerUpType; weight: number }> = [
     { type: "wide", weight: 0.18 },
@@ -1122,12 +1614,13 @@ function maybeSpawnPowerUp(brick: Brick): void {
   }
 
   state.powerUps.push({
-    x: brick.x + brick.width / 2,
-    y: brick.y + brick.height / 2,
+    x,
+    y,
     size: 22,
     vy: 180 + state.level * 12,
     type: chosen,
   });
+  return true;
 }
 
 /** Advances to the next level or finishes the run when the final level is cleared. */
@@ -1185,9 +1678,12 @@ function updatePaddle(): void {
 }
 
 /** Attaches a ball to the paddle for the sticky effect instead of reflecting it. */
-function attachBallToPaddle(ball: Ball): void {
+function attachBallToPaddle(ball: Ball, now: number): void {
   ball.attached = true;
   ball.bricksHitSincePaddle = 0;
+  ball.chargeDamageMultiplier = 1;
+  ball.chargeStartedAt =
+    state.run.modifiers.stickyGiantMaxDamageMultiplier > 1 && state.effects.giantActive ? now : 0;
   ball.attachOffsetX = clamp(ball.x - (paddle.x + paddle.width / 2), -paddle.width / 2 + ball.radius, paddle.width / 2 - ball.radius);
   placeBallOnPaddle(ball);
 }
@@ -1243,7 +1739,7 @@ function updateBalls(now: number): void {
       resolvePaddleReturn(ball, now);
 
       if (state.effects.stickyActive) {
-        attachBallToPaddle(ball);
+        attachBallToPaddle(ball, now);
       } else {
         const speed = getTargetBallSpeed(ball);
         const bounce = getPaddleBounceVelocity(ball.x, paddle, speed);
@@ -1260,6 +1756,7 @@ function updateBalls(now: number): void {
         state.effects.shieldHits -= 1;
         ball.y = SHIELD_Y - ball.radius - 1;
         ball.vy = -Math.abs(ball.vy || getTargetBallSpeed(ball));
+        applyAegisRhythm(ball.x, SHIELD_Y - 18, now);
         syncEffectsPanel(now);
         playSound("paddle");
       } else {
@@ -1268,7 +1765,9 @@ function updateBalls(now: number): void {
       }
     }
 
-    collideBallWithBricks(ball, now);
+    if (!collideBallWithBoss(ball, now)) {
+      collideBallWithBricks(ball, now);
+    }
   }
 
   if (balls.length === 0) {
@@ -1305,9 +1804,45 @@ function updateLasers(now: number): void {
 
   for (let index = lasers.length - 1; index >= 0; index -= 1) {
     const laser = lasers[index];
+    const laserDamage = getCryoLaserDamage(1, state.effects.slowActive, state.run.modifiers.slowLaserDamageMultiplier);
+    const bossLaserDamage = getCryoLaserDamage(
+      BOSS_LASER_DAMAGE,
+      state.effects.slowActive,
+      state.run.modifiers.slowLaserDamageMultiplier,
+    );
     laser.y += laser.vy * dt;
 
     if (laser.y < 0) {
+      lasers.splice(index, 1);
+      continue;
+    }
+
+    const boss = state.boss;
+    const armorPlate = boss?.armor.find(
+      (plate) =>
+        !plate.destroyed &&
+        laser.x >= plate.x &&
+        laser.x <= plate.x + plate.width &&
+        laser.y >= plate.y &&
+        laser.y <= plate.y + plate.height,
+    );
+    if (armorPlate) {
+      damageBossArmorTarget(armorPlate, bossLaserDamage, now, laser.x, laser.y);
+      registerLaserSynergyHit(laser.x, laser.y, now);
+      lasers.splice(index, 1);
+      continue;
+    }
+
+    if (
+      boss &&
+      !boss.defeated &&
+      laser.x >= boss.x &&
+      laser.x <= boss.x + boss.width &&
+      laser.y >= boss.y &&
+      laser.y <= boss.y + boss.height
+    ) {
+      damageBossTarget(bossLaserDamage, now, laser.x, laser.y);
+      registerLaserSynergyHit(laser.x, laser.y, now);
       lasers.splice(index, 1);
       continue;
     }
@@ -1323,7 +1858,8 @@ function updateLasers(now: number): void {
 
       if (!hit) continue;
 
-      damageBrick(brick, now, laser.x, laser.y);
+      damageBrick(brick, now, laser.x, laser.y, 1, false, laserDamage);
+      registerLaserSynergyHit(laser.x, laser.y, now);
       lasers.splice(index, 1);
       break;
     }
@@ -1332,16 +1868,19 @@ function updateLasers(now: number): void {
 
 /** Creates a floating score label near the latest impact point. */
 function spawnFloatingScoreText(x: number, y: number, points: number, now: number, label?: string): void {
-  if (points === 0) return;
+  if (points === 0 && !label) return;
 
   const canvasRect = canvas.getBoundingClientRect();
   const pop = document.createElement("span");
   pop.className = "score-pop";
   const signedPoints = points > 0 ? `+${points.toLocaleString("de-DE")}` : points.toLocaleString("de-DE");
-  pop.textContent = signedPoints;
-  pop.ariaLabel = label ?? pop.textContent;
+  pop.textContent = label ?? signedPoints;
+  pop.ariaLabel = pop.textContent;
   if (points < 0) {
     pop.classList.add("score-pop--penalty");
+  }
+  if (label === "Mission geschafft") {
+    pop.classList.add("score-pop--mission");
   }
   pop.style.left = `${(clamp(x, 28, W - 28) / W) * canvasRect.width}px`;
   pop.style.top = `${(clamp(y, 28, H - 28) / H) * canvasRect.height}px`;
@@ -1377,8 +1916,86 @@ function updatePowerUps(now: number): void {
   }
 }
 
+/** Moves the boss, telegraphs attacks and resolves falling energy projectiles. */
+function updateBossBattle(now: number): void {
+  const boss = state.boss;
+  if (!boss || boss.defeated) return;
+
+  const dt = FIXED_STEP_MS / 1000;
+  const slowFactor = state.effects.slowActive ? 0.62 : 1;
+  updateBossMovement(boss, dt, W, now, slowFactor);
+
+  const laneCount = getBossAttackLaneCount(boss);
+  if (laneCount > 0 && now >= boss.nextAttackAt && bossAttackWarnings.length === 0) {
+    const firstX = 70 + Math.random() * (W - 140);
+    bossAttackWarnings.push({ x: firstX, width: 56, firesAt: now + BOSS_ATTACK_WARNING_MS });
+    boss.nextAttackAt = now + getBossAttackIntervalMs(boss);
+    playSound("laser");
+  }
+
+  for (let index = bossAttackWarnings.length - 1; index >= 0; index -= 1) {
+    const warning = bossAttackWarnings[index];
+    if (now < warning.firesAt) continue;
+
+    bossProjectiles.push({
+      x: warning.x,
+      y: boss.y + boss.height + 8,
+      radius: boss.phase === 3 ? 16 : 14,
+      vy: boss.phase === 3 ? 370 : 300,
+    });
+    bossAttackWarnings.splice(index, 1);
+  }
+
+  for (let index = bossProjectiles.length - 1; index >= 0; index -= 1) {
+    const projectile = bossProjectiles[index];
+    projectile.y += projectile.vy * dt * slowFactor;
+
+    if (circleIntersectsRect(projectile.x, projectile.y, projectile.radius, paddle)) {
+      bossProjectiles.splice(index, 1);
+      if (state.effects.shieldHits > 0) {
+        state.effects.shieldHits -= 1;
+        spawnFloatingScoreText(projectile.x, paddle.y, 0, now, "Shield blockt Angriff");
+        applyAegisRhythm(projectile.x, paddle.y - 20, now);
+        syncEffectsPanel(now);
+        playSound("paddle");
+      } else {
+        state.lives -= 1;
+        breakCombo();
+        spawnFloatingScoreText(projectile.x, paddle.y, 0, now, "Boss-Treffer");
+        playSound("lose");
+        syncHud();
+        if (state.lives <= 0) {
+          showGameOver();
+          return;
+        }
+      }
+      continue;
+    }
+
+    if (projectile.y - projectile.radius > H) {
+      bossProjectiles.splice(index, 1);
+    }
+  }
+}
+
+/** Extends an active combo slightly each simulation step while Resonance and Multi-Ball are active. */
+function updateComboResonance(): void {
+  const multiplier = state.run.modifiers.multiBallComboTimeMultiplier;
+  state.combo.expiresAt += getComboResonanceExtension(FIXED_STEP_MS, state.combo.count, balls.length, multiplier);
+}
+
+/** Extends an active combo when Aegis Rhythm turns a shield charge into offensive momentum. */
+function applyAegisRhythm(x: number, y: number, now: number): void {
+  const extension = getShieldComboExtension(state.combo.count, state.run.modifiers.shieldComboExtensionMs);
+  if (extension <= 0) return;
+
+  state.combo.expiresAt += extension;
+  spawnFloatingScoreText(x, y, 0, now, "Combo gerettet");
+  syncComboHud(now);
+}
+
 /** Adds two more active balls around the first currently available ball. */
-function spawnMultiBall(): void {
+function spawnMultiBall(now: number): void {
   const source = balls[0];
   if (!source) return;
 
@@ -1394,6 +2011,15 @@ function spawnMultiBall(): void {
     clone.attachOffsetX = source.attachOffsetX + index * 18;
     clone.bricksHitSincePaddle = source.bricksHitSincePaddle;
     clone.launchedAt = source.launchedAt;
+    clone.piercingHitsSinceExplosion = 0;
+    clone.chargeStartedAt =
+      source.attached &&
+      state.run.modifiers.stickyGiantMaxDamageMultiplier > 1 &&
+      state.effects.stickyActive &&
+      state.effects.giantActive
+        ? now
+        : 0;
+    clone.chargeDamageMultiplier = 1;
 
     if (!source.attached) {
       const speed = Math.hypot(source.vx, source.vy) || getBaseBallSpeed() * getBallSpeedFactor();
@@ -1435,7 +2061,7 @@ function applyPowerUp(type: PowerUpType, now: number): void {
   } else if (type === "life") {
     state.lives = Math.min(9, state.lives + 1);
   } else if (type === "multi") {
-    spawnMultiBall();
+    spawnMultiBall(now);
   } else if (type === "shield") {
     state.effects.shieldHits = Math.min(3, state.effects.shieldHits + 1);
   }
@@ -1450,8 +2076,11 @@ function applyPowerUp(type: PowerUpType, now: number): void {
 /** Executes one fixed simulation step. */
 function updateGame(now: number): void {
   syncTimedEffects(now);
+  updateComboResonance();
   state.combo = expireCombo(state.combo, now);
   updatePaddle();
+  updateBossBattle(now);
+  if (state.phase !== "playing") return;
   updateBalls(now);
   updateLasers(now);
   updatePowerUps(now);
@@ -1465,6 +2094,11 @@ function updateGame(now: number): void {
  */
 function loop(now?: number): void {
   const currentTime = typeof now === "number" ? now : performance.now();
+  for (let index = explosionEffects.length - 1; index >= 0; index -= 1) {
+    if (currentTime - explosionEffects[index].startedAt >= explosionEffects[index].duration) {
+      explosionEffects.splice(index, 1);
+    }
+  }
   const previousTime = state.lastTime || currentTime;
   const delta = Math.min(currentTime - previousTime, MAX_FRAME_MS);
   state.lastTime = currentTime;
@@ -1508,6 +2142,11 @@ function loop(now?: number): void {
     pointerInsideStage: state.pointerInsideStage,
     activePointerType,
     shieldHits: state.effects.shieldHits,
+    boss: state.boss,
+    bossAttackWarnings,
+    bossProjectiles,
+    explosions: explosionEffects,
+    now: currentTime,
   });
   requestAnimationFrame(loop);
 }

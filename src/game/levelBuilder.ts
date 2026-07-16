@@ -1,4 +1,5 @@
 import type { Brick } from "./types";
+import { isBossLevel } from "./boss";
 
 /** Every third level keeps its elite marker for HUD and progression logic. */
 export const ELITE_LEVEL_INTERVAL = 3;
@@ -25,6 +26,7 @@ const NORMAL_BRICK_PALETTE = ["#38bdf8", "#22d3ee", "#2dd4bf", "#84cc16"];
 export type LevelBuildResult = {
   bricks: Brick[];
   eliteLevel: boolean;
+  bossLevel: boolean;
 };
 
 /**
@@ -220,14 +222,18 @@ export function buildLevel(levelNumber: number, width: number): LevelBuildResult
   const bricks: Brick[] = [];
   const eliteLevel = levelNumber > 0 && levelNumber % ELITE_LEVEL_INTERVAL === 0;
 
+  if (isBossLevel(levelNumber)) {
+    return { bricks, eliteLevel: false, bossLevel: true };
+  }
+
   if (isLatePhaseLevel(levelNumber)) {
     buildLatePhaseLevel(bricks, levelNumber, width);
-    return { bricks, eliteLevel };
+    return { bricks, eliteLevel, bossLevel: false };
   }
 
   if (eliteLevel) {
     buildEliteLevel(bricks, levelNumber, width);
-    return { bricks, eliteLevel };
+    return { bricks, eliteLevel, bossLevel: false };
   }
 
   const rows = 5 + Math.min(4, Math.floor((levelNumber - 1) / 2));
@@ -280,5 +286,5 @@ export function buildLevel(levelNumber: number, width: number): LevelBuildResult
     buildFallbackLevel(bricks, rows, cols, sideOffset, topOffset, gap, brickWidth, brickHeight, palette);
   }
 
-  return { bricks, eliteLevel };
+  return { bricks, eliteLevel, bossLevel: false };
 }

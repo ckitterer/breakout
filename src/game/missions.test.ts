@@ -21,6 +21,14 @@ describe("mission rules", () => {
     expect(getMissionProgressLabel(mission)).toBe("3 / 5");
   });
 
+  it("skips a completed mission when selecting a follow-up mission", () => {
+    const next = createMissionForLevel(1, ["combo-5"]);
+
+    expect(next.definition.id).toBe("bricks-18");
+    expect(next.completed).toBe(false);
+    expect(next.progress).toBe(0);
+  });
+
   it("adds ordinary progress and rewards completion only once", () => {
     const mission = createMissionForLevel(2);
 

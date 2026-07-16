@@ -5,8 +5,13 @@ Ein Breakout-Minispiel im Browser mit TypeScript und Vite.
 ## Features
 
 - mehrere Level
+- beweglicher Endboss "Der Kern" in Level 12 mit Panzerplatten, drei Phasen, Angriffswarnungen und einzelnen Energiegeschossen
+- garantierte und zufällige Power-up-Drops im Bosskampf
 - normale und härtere Blöcke
 - elf Power-ups inklusive Multi-Ball, Laser, Shield, Sticky Paddle, Piercing Ball und Score-Multiplikator
+- kategorisierte Run-Upgrades mit Voraussetzungen, Stapelgrenzen und sichtbarer Build-Zusammenfassung
+- Upgrade-Synergien fuer Laser/Explosion, Combo/Multi-Ball, Gold/Power-Ups, Piercing/Explosion,
+  Schild/Combo, Slow/Laser und Sticky/Giant Ball
 - Soundeffekte
 - Highscore-Speicherung im Browser
 - sichtbare Anzeige aktiver Power-ups inklusive Restzeit
@@ -29,6 +34,8 @@ src/game/levelBuilder.ts  Level, Elite-Level und Finalphase
 src/game/collision.ts     Kollisionsgeometrie und Paddle-Abprall
 src/game/renderer.ts      zustandsloses Canvas-Rendering
 src/game/audio.ts         synthetische Web-Audio-Soundeffekte
+src/game/boss.ts          Zustand, Lebenspunkte und Phasen des Endbosses
+src/game/synergies.ts     testbare Regeln fuer kombinierte Upgrade-Effekte
 src/game/persistence.ts   Highscore, Top 10 und Spielernamen
 src/game/*.ts             Missionen, Combos, Power-Ups und Upgrades
 ```
@@ -45,6 +52,14 @@ npm run dev
 ```
 
 Dann die lokale Vite-URL im Browser öffnen.
+
+Zum direkten Testen eines Levels kann im Entwicklungsmodus der URL-Parameter `level` verwendet werden, zum Beispiel:
+
+```text
+http://localhost:5173/?level=12
+```
+
+Nach dem Klick auf „Spiel bereit machen“ startet das angegebene Level. Der Produktions-Build ignoriert diesen Parameter.
 
 ## Bauen
 

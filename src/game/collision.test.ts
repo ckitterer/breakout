@@ -15,6 +15,10 @@ function createTestBall(overrides: Partial<Ball> = {}): Ball {
     attachOffsetX: 0,
     bricksHitSincePaddle: 0,
     launchedAt: 0,
+    bossHitCooldownUntil: 0,
+    piercingHitsSinceExplosion: 0,
+    chargeStartedAt: 0,
+    chargeDamageMultiplier: 1,
     ...overrides,
   };
 }

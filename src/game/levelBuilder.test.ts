@@ -32,4 +32,12 @@ describe("level builder", () => {
     expect(types.has("explosive")).toBe(true);
     expect(types.has("gold")).toBe(true);
   });
+
+  it("reserves level twelve for the boss instead of a brick formation", () => {
+    const result = buildLevel(12, FIELD_WIDTH);
+
+    expect(result.bossLevel).toBe(true);
+    expect(result.eliteLevel).toBe(false);
+    expect(result.bricks).toEqual([]);
+  });
 });

@@ -1,4 +1,4 @@
-export type SoundKind = "brick" | "hard" | "paddle" | "power" | "lose" | "level" | "start" | "laser";
+export type SoundKind = "brick" | "hard" | "paddle" | "power" | "lose" | "level" | "start" | "laser" | "mission";
 
 type SoundPreset = [frequency: number, duration: number, oscillator: OscillatorType, gain: number];
 
@@ -12,6 +12,7 @@ export const soundPresets: Record<SoundKind, SoundPreset> = {
   level: [880, 0.14, "triangle", 0.06],
   start: [640, 0.08, "sine", 0.05],
   laser: [980, 0.04, "square", 0.04],
+  mission: [1040, 0.12, "triangle", 0.08],
 };
 
 let audioContext: AudioContext | null = null;
