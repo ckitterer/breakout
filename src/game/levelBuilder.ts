@@ -1,5 +1,10 @@
 import type { Brick } from "./types";
 import { isBossLevel } from "./boss";
+import {
+  getEndlessDifficultyTier,
+  isEndlessEliteLevel,
+  type EndlessModifier,
+} from "./endless";
 
 /** Every third level keeps its elite marker for HUD and progression logic. */
 export const ELITE_LEVEL_INTERVAL = 3;
@@ -28,6 +33,61 @@ export type LevelBuildResult = {
   eliteLevel: boolean;
   bossLevel: boolean;
 };
+
+/** Builds a varied but bounded formation for levels after the campaign boss. */
+export function buildEndlessLevel(
+  levelNumber: number,
+  width: number,
+  modifier: EndlessModifier,
+  random = Math.random,
+): LevelBuildResult {
+  const bricks: Brick[] = [];
+  const rows = 8;
+  const cols = 12;
+  const sideOffset = 30;
+  const topOffset = 58;
+  const gap = 7;
+  const brickHeight = 20;
+  const brickWidth = (width - sideOffset * 2 - gap * (cols - 1)) / cols;
+  const tier = getEndlessDifficultyTier(levelNumber);
+  const eliteLevel = isEndlessEliteLevel(levelNumber);
+
+  for (let row = 0; row < rows; row += 1) {
+    for (let col = 0; col < cols; col += 1) {
+      const protectedRow = row < 2;
+      const gapChance = eliteLevel ? 0.04 : 0.1;
+      if (!protectedRow && random() < gapChance) continue;
+
+      const roll = random();
+      const explosiveChance = 0.07 + tier * 0.008 + (modifier.id === "volatile" ? 0.14 : 0);
+      const regenChance = 0.06 + tier * 0.007 + (modifier.id === "regrowth" ? 0.13 : 0);
+      const goldChance = 0.05 + (modifier.id === "goldRush" ? 0.13 : 0);
+      const steelChance = 0.08 + tier * 0.012 + (modifier.id === "fortified" ? 0.15 : 0);
+
+      let type: Brick["type"] = "hard";
+      if (roll < explosiveChance) type = "explosive";
+      else if (roll < explosiveChance + regenChance) type = "regen";
+      else if (roll < explosiveChance + regenChance + goldChance) type = "gold";
+      else if (roll < explosiveChance + regenChance + goldChance + steelChance) type = "steel";
+      else if (!eliteLevel && row >= 5 && random() > 0.6) type = "normal";
+
+      const hits = type === "steel" ? 3 : type === "hard" || type === "regen" ? 2 : 1;
+      bricks.push(
+        createBrick(
+          sideOffset + col * (brickWidth + gap),
+          topOffset + row * (brickHeight + gap),
+          brickWidth,
+          brickHeight,
+          hits,
+          getBrickColor(type, NORMAL_BRICK_PALETTE[row % NORMAL_BRICK_PALETTE.length]),
+          type,
+        ),
+      );
+    }
+  }
+
+  return { bricks, eliteLevel, bossLevel: false };
+}
 
 /**
  * Creates one brick with the metadata required by collision, damage and rendering systems.

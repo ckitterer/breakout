@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   addLeaderboardEntry,
+  loadEndlessLeaderboard,
   loadHighScore,
   loadLastPlayerName,
   loadLeaderboard,
   normalizeLeaderboardEntries,
   qualifiesForLeaderboard,
   saveHighScore,
+  saveEndlessLeaderboard,
   saveLastPlayerName,
   saveLeaderboard,
   type StorageLike,
@@ -69,5 +71,14 @@ describe("persistence", () => {
 
     expect(entries).toEqual([{ name: "Alt", score: 100 }]);
     expect(next[0]).toEqual({ name: "Neuer Spieler", score: 200 });
+  });
+
+  it("keeps the endless leaderboard in separate storage", () => {
+    const storage = createStorage();
+    saveLeaderboard([{ name: "Kampagne", score: 500 }], storage);
+    saveEndlessLeaderboard([{ name: "Endlos", score: 900 }], storage);
+
+    expect(loadLeaderboard(0, storage)[0].name).toBe("Kampagne");
+    expect(loadEndlessLeaderboard(storage)).toEqual([{ name: "Endlos", score: 900 }]);
   });
 });

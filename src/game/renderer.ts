@@ -245,6 +245,14 @@ function drawBoss(ctx: CanvasRenderingContext2D, boss: BossState | null, now: nu
   const bossStatus = armorActive ? " · PANZERUNG" : ` · ${Math.ceil(boss.hp)} / ${boss.maxHp}`;
   ctx.fillText(`${boss.name}${bossStatus}`, 450, 40);
 
+  ctx.font = "900 10px ui-sans-serif, system-ui, sans-serif";
+  ctx.fillStyle = armorActive ? "#e9d5ff" : "#bef264";
+  ctx.fillText(
+    armorActive ? "ZIEL: BEIDE SEITENPANZER ZERSTÖREN" : "KERN VERWUNDBAR – JETZT ANGREIFEN",
+    450,
+    64,
+  );
+
   ctx.shadowColor = phaseColor;
   ctx.shadowBlur = 22 * pulse;
   ctx.fillStyle = "rgba(8, 18, 38, 0.96)";

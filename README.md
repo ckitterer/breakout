@@ -5,6 +5,7 @@ Ein Breakout-Minispiel im Browser mit TypeScript und Vite.
 ## Features
 
 - mehrere Level
+- Endlosmodus ab Level 13 mit zufaelligen Modifikatoren, Elite-Leveln und eigener Bestenliste
 - beweglicher Endboss "Der Kern" in Level 12 mit Panzerplatten, drei Phasen, Angriffswarnungen und einzelnen Energiegeschossen
 - garantierte und zufällige Power-up-Drops im Bosskampf
 - normale und härtere Blöcke
@@ -60,6 +61,7 @@ http://localhost:5173/?level=12
 ```
 
 Nach dem Klick auf „Spiel bereit machen“ startet das angegebene Level. Der Produktions-Build ignoriert diesen Parameter.
+Ein Endlos-Level kann entsprechend mit `?mode=endless&level=13` direkt gestartet werden.
 
 ## Bauen
 

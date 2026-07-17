@@ -5,6 +5,7 @@ import {
   getCryoLaserDamage,
   getShieldComboExtension,
   getSynergyPowerUpDropChance,
+  isFullCoreCharge,
   registerThresholdSynergyHit,
 } from "./synergies";
 
@@ -39,5 +40,12 @@ describe("upgrade synergies", () => {
     expect(getCoreChargeMultiplier(0, 3)).toBe(1);
     expect(getCoreChargeMultiplier(1000, 3)).toBe(2);
     expect(getCoreChargeMultiplier(2500, 3)).toBe(3);
+  });
+
+  it("does not mistake the inactive 1x default for a full Core Charge", () => {
+    expect(isFullCoreCharge(1, 1)).toBe(false);
+    expect(isFullCoreCharge(1, 3)).toBe(false);
+    expect(isFullCoreCharge(2, 3)).toBe(false);
+    expect(isFullCoreCharge(3, 3)).toBe(true);
   });
 });

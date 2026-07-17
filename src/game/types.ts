@@ -5,10 +5,12 @@ export type GamePhase =
   | "levelComplete"
   | "upgrade"
   | "bossDefeated"
+  | "campaignComplete"
   | "gameover"
   | "win";
 
 export type InputMode = "mouse" | "keyboard";
+export type GameMode = "campaign" | "endless";
 
 export type PowerUpType =
   | "wide"
@@ -226,6 +228,7 @@ export type EffectState = {
 
 export type GameState = {
   phase: GamePhase;
+  mode: GameMode;
   score: number;
   highScore: number;
   lives: number;
@@ -234,6 +237,7 @@ export type GameState = {
   bricksRemaining: number;
   totalBricksInLevel: number;
   boss: BossState | null;
+  endlessModifier: import("./endless").EndlessModifier | null;
   inputMode: InputMode;
   keys: {
     left: boolean;

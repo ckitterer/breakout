@@ -42,3 +42,8 @@ export function getCoreChargeMultiplier(chargeMs: number, maxMultiplier: number,
   const progress = Math.min(1, chargeMs / fullChargeMs);
   return 1 + (maxMultiplier - 1) * progress;
 }
+
+/** Distinguishes a real full Core Charge from the inactive 1x default state. */
+export function isFullCoreCharge(multiplier: number, maxMultiplier: number, tolerance = 0.05): boolean {
+  return maxMultiplier > 1 && multiplier > 1 && multiplier >= maxMultiplier - tolerance;
+}

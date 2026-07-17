@@ -3,6 +3,7 @@ import type { LeaderboardEntry } from "./types";
 /** Storage keys are kept in one place so migrations cannot silently diverge. */
 export const HIGH_SCORE_STORAGE_KEY = "breakout.highScore";
 export const LEADERBOARD_STORAGE_KEY = "breakout.leaderboard";
+export const ENDLESS_LEADERBOARD_STORAGE_KEY = "breakout.endlessLeaderboard";
 export const LAST_PLAYER_NAME_STORAGE_KEY = "breakout.lastPlayerName";
 export const MAX_LEADERBOARD_ENTRIES = 10;
 
@@ -87,6 +88,16 @@ export function loadLeaderboard(
   return fallbackHighScore > 0 ? [{ name: "Alt", score: Math.round(fallbackHighScore) }] : [];
 }
 
+/** Reads the independent Top 10 board for endless runs. */
+export function loadEndlessLeaderboard(storage: StorageLike | undefined = getBrowserStorage()): LeaderboardEntry[] {
+  try {
+    const raw = storage?.getItem(ENDLESS_LEADERBOARD_STORAGE_KEY);
+    return normalizeLeaderboardEntries(raw ? JSON.parse(raw) : []);
+  } catch {
+    return [];
+  }
+}
+
 /** Persists a normalized Top 10 board and ignores storage failures. */
 export function saveLeaderboard(
   entries: LeaderboardEntry[],
@@ -94,6 +105,18 @@ export function saveLeaderboard(
 ): void {
   try {
     storage?.setItem(LEADERBOARD_STORAGE_KEY, JSON.stringify(normalizeLeaderboardEntries(entries)));
+  } catch {
+    // Storage is an optional convenience and must not stop the game.
+  }
+}
+
+/** Persists scores from endless runs without mixing them into the campaign board. */
+export function saveEndlessLeaderboard(
+  entries: LeaderboardEntry[],
+  storage: StorageLike | undefined = getBrowserStorage(),
+): void {
+  try {
+    storage?.setItem(ENDLESS_LEADERBOARD_STORAGE_KEY, JSON.stringify(normalizeLeaderboardEntries(entries)));
   } catch {
     // Storage is an optional convenience and must not stop the game.
   }

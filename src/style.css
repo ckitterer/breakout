@@ -265,6 +265,28 @@ body::after {
   box-shadow: 0 18px 42px rgba(103, 232, 249, 0.3);
 }
 
+.stage-help-button {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 5;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid rgba(103, 232, 249, 0.5);
+  border-radius: 50%;
+  background: rgba(5, 12, 26, 0.82);
+  color: var(--cyan);
+  cursor: pointer;
+  font: 900 1rem/1 ui-sans-serif, system-ui, sans-serif;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.24);
+}
+
+.stage-help-button:hover {
+  background: rgba(103, 232, 249, 0.18);
+  transform: translateY(-1px);
+}
+
 .right-rail {
   grid-auto-rows: max-content;
 }
@@ -652,6 +674,8 @@ body.game-cursor-hidden * {
 .overlay p {
   max-width: 42ch;
   margin: 0;
+  white-space: pre-line;
+  line-height: 1.55;
 }
 
 .overlay button {
@@ -660,6 +684,12 @@ body.game-cursor-hidden * {
 
 .overlay button.hidden {
   display: none;
+}
+
+.overlay #endlessButton {
+  border-color: rgba(192, 132, 252, 0.72);
+  background: linear-gradient(135deg, rgba(192, 132, 252, 0.96), rgba(103, 232, 249, 0.9));
+  box-shadow: 0 14px 38px rgba(192, 132, 252, 0.3);
 }
 
 .upgrade-choices {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { buildLevel, isLatePhaseLevel } from "./levelBuilder";
+import { buildEndlessLevel, buildLevel, isLatePhaseLevel } from "./levelBuilder";
+import { endlessModifiers } from "./endless";
 
 const FIELD_WIDTH = 900;
 
@@ -39,5 +40,18 @@ describe("level builder", () => {
     expect(result.bossLevel).toBe(true);
     expect(result.eliteLevel).toBe(false);
     expect(result.bricks).toEqual([]);
+  });
+
+  it("builds bounded endless formations and honors their modifier", () => {
+    const volatile = endlessModifiers.find((modifier) => modifier.id === "volatile");
+    expect(volatile).toBeDefined();
+    if (!volatile) return;
+
+    const result = buildEndlessLevel(13, FIELD_WIDTH, volatile, () => 0.15);
+
+    expect(result.bossLevel).toBe(false);
+    expect(result.bricks.length).toBeGreaterThan(50);
+    expect(result.bricks.every((brick) => brick.x >= 0 && brick.x + brick.width <= FIELD_WIDTH)).toBe(true);
+    expect(result.bricks.every((brick) => brick.type === "explosive")).toBe(true);
   });
 });

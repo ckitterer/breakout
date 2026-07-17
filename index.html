@@ -51,6 +51,7 @@
 
       <section class="stage">
         <canvas id="game" width="900" height="600" aria-label="Breakout Spiel"></canvas>
+        <button id="helpButton" class="stage-help-button" type="button" aria-label="Spielhilfe anzeigen">?</button>
         <button
           id="mobileFullscreenButton"
           class="mobile-fullscreen-button"
@@ -94,6 +95,7 @@
             <p id="scoreSubmitHint" class="score-submit-hint"></p>
           </form>
           <div id="upgradeChoices" class="upgrade-choices hidden" aria-label="Upgrade-Auswahl"></div>
+          <button id="endlessButton" class="hidden" type="button">Endlos weiterspielen</button>
           <button id="restartButton" type="button">Neu starten</button>
         </div>
       </section>
@@ -125,7 +127,7 @@
 
         <section class="panel leaderboard-wrapper" aria-label="Highscore Board">
           <div class="effects-header">
-            <span class="label">Top 10</span>
+            <span id="leaderboardLabel" class="label">Kampagne Top 10</span>
           </div>
           <ol id="leaderboardList" class="leaderboard-list"></ol>
         </section>

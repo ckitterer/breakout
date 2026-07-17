@@ -10,7 +10,7 @@ import {
 } from "./game/config";
 import { ensureAudio, playSound } from "./game/audio";
 import { createComboState, expireCombo, registerComboHit, resetCombo } from "./game/combo";
-import { getDevelopmentStartLevel } from "./game/devStart";
+import { getDevelopmentStartLevel, getDevelopmentStartMode } from "./game/devStart";
 import {
   BOSS_BALL_DAMAGE,
   BOSS_BALL_HIT_COOLDOWN_MS,
@@ -30,6 +30,7 @@ import {
 } from "./game/boss";
 import { circleIntersectsRect, getPaddleBounceVelocity, reflectBallFromRect } from "./game/collision";
 import { createMissionForLevel, getMissionProgressLabel, recordMissionProgress } from "./game/missions";
+import { ENDLESS_START_LEVEL, getEndlessSpeedMultiplier, selectEndlessModifier } from "./game/endless";
 import { powerUpCatalog } from "./game/powerups";
 import {
   getComboResonanceExtension,
@@ -37,11 +38,13 @@ import {
   getCryoLaserDamage,
   getShieldComboExtension,
   getSynergyPowerUpDropChance,
+  isFullCoreCharge,
   registerThresholdSynergyHit,
 } from "./game/synergies";
-import { buildLevel, isLatePhaseLevel } from "./game/levelBuilder";
+import { buildEndlessLevel, buildLevel, isLatePhaseLevel } from "./game/levelBuilder";
 import {
   addLeaderboardEntry,
+  loadEndlessLeaderboard,
   loadHighScore,
   loadLastPlayerName,
   loadLeaderboard,
@@ -49,6 +52,7 @@ import {
   qualifiesForLeaderboard,
   sanitizePlayerName,
   saveHighScore,
+  saveEndlessLeaderboard,
   saveLastPlayerName,
   saveLeaderboard,
 } from "./game/persistence";
@@ -89,15 +93,18 @@ const missionProgressBar = document.getElementById("missionProgressBar") as HTML
 const effectsPanel = document.getElementById("effectsPanel") as HTMLDivElement;
 const buildSummaryEl = document.getElementById("buildSummary") as HTMLElement;
 const leaderboardList = document.getElementById("leaderboardList") as HTMLOListElement;
+const leaderboardLabel = document.getElementById("leaderboardLabel") as HTMLElement;
 const scorePopLayer = document.getElementById("scorePopLayer") as HTMLDivElement;
 const overlay = document.getElementById("overlay") as HTMLDivElement;
 const overlayTitle = document.getElementById("overlayTitle") as HTMLHeadingElement;
 const overlayText = document.getElementById("overlayText") as HTMLParagraphElement;
+const helpButton = document.getElementById("helpButton") as HTMLButtonElement;
 const scoreSubmitForm = document.getElementById("scoreSubmitForm") as HTMLFormElement;
 const playerNameInput = document.getElementById("playerName") as HTMLInputElement;
 const scoreSubmitHint = document.getElementById("scoreSubmitHint") as HTMLParagraphElement;
 const upgradeChoices = document.getElementById("upgradeChoices") as HTMLDivElement;
 const actionButton = document.getElementById("restartButton") as HTMLButtonElement;
+const endlessButton = document.getElementById("endlessButton") as HTMLButtonElement;
 const pauseButton = document.getElementById("pauseButton") as HTMLButtonElement;
 const mobileFullscreenButton = document.getElementById("mobileFullscreenButton") as HTMLButtonElement;
 const mobileFullscreenLabel = document.getElementById("mobileFullscreenLabel") as HTMLSpanElement;
@@ -134,15 +141,18 @@ if (
   !effectsPanel ||
   !buildSummaryEl ||
   !leaderboardList ||
+  !leaderboardLabel ||
   !scorePopLayer ||
   !overlay ||
   !overlayTitle ||
   !overlayText ||
+  !helpButton ||
   !scoreSubmitForm ||
   !playerNameInput ||
   !scoreSubmitHint ||
   !upgradeChoices ||
   !actionButton ||
+  !endlessButton ||
   !pauseButton ||
   !mobileFullscreenButton ||
   !mobileFullscreenLabel ||
@@ -188,6 +198,7 @@ backgroundGradient.addColorStop(1, "#050814");
 
 const state: GameState = {
   phase: "title",
+  mode: "campaign",
   score: 0,
   highScore: loadHighScore(),
   lives: 3,
@@ -196,6 +207,7 @@ const state: GameState = {
   bricksRemaining: 0,
   totalBricksInLevel: 0,
   boss: null,
+  endlessModifier: null,
   inputMode: "mouse",
   keys: {
     left: false,
@@ -244,8 +256,11 @@ const lasers: LaserBolt[] = [];
 const bossAttackWarnings: BossAttackWarning[] = [];
 const bossProjectiles: BossProjectile[] = [];
 const explosionEffects: ExplosionEffect[] = [];
-let leaderboard = loadLeaderboard(state.highScore);
-state.highScore = Math.max(state.highScore, leaderboard[0]?.score ?? 0);
+let campaignHighScore = state.highScore;
+let campaignLeaderboard = loadLeaderboard(campaignHighScore);
+let endlessLeaderboard = loadEndlessLeaderboard();
+let leaderboard = campaignLeaderboard;
+state.highScore = Math.max(campaignHighScore, campaignLeaderboard[0]?.score ?? 0);
 
 let frameAccumulator = 0;
 let cursorHidden = false;
@@ -255,6 +270,29 @@ let lastEffectsPanelUpdateAt = -Infinity;
 let lastComboSignature = "";
 let lastMissionSignature = "";
 let missionFeedbackTimer: number | undefined;
+type OverlayMode = "normal" | "tutorial" | "help";
+let overlayMode: OverlayMode = "normal";
+let overlayReturnPhase: GameState["phase"] | null = null;
+
+const INSTRUCTION_STORAGE_PREFIX = "breakout-instruction-seen:";
+
+/** Reads a first-time instruction flag without making private browsing mode fail. */
+function hasSeenInstruction(id: string): boolean {
+  try {
+    return window.localStorage.getItem(`${INSTRUCTION_STORAGE_PREFIX}${id}`) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** Stores a first-time instruction flag when browser storage is available. */
+function markInstructionSeen(id: string): void {
+  try {
+    window.localStorage.setItem(`${INSTRUCTION_STORAGE_PREFIX}${id}`, "1");
+  } catch {
+    // The hint still works for the current session when storage is unavailable.
+  }
+}
 let pendingLeaderboardScore: number | null = null;
 let canvasBounds = canvas.getBoundingClientRect();
 let canvasScaleX = canvas.width / Math.max(canvasBounds.width, 1);
@@ -264,6 +302,7 @@ let canvasOffsetY = 0;
 let activePointerType = "mouse";
 
 function renderLeaderboard(): void {
+  leaderboardLabel.textContent = state.mode === "endless" ? "Endlos Top 10" : "Kampagne Top 10";
   leaderboardList.replaceChildren();
 
   for (let index = 0; index < MAX_LEADERBOARD_ENTRIES; index += 1) {
@@ -405,13 +444,18 @@ function getTargetBallSpeed(ball?: Ball): number {
 function setHighScore(score: number): void {
   if (score > state.highScore) {
     state.highScore = score;
-    saveHighScore(state.highScore);
+    if (state.mode === "campaign") {
+      campaignHighScore = state.highScore;
+      saveHighScore(campaignHighScore);
+    }
   }
 }
 
 /** Synchronizes the numeric HUD values. */
 function syncHud(): void {
-  const levelLabel = isBossLevel(state.level)
+  const levelLabel = state.mode === "endless"
+    ? `${state.level} Endlos${state.eliteLevel ? " Elite" : ""}`
+    : isBossLevel(state.level)
     ? `${state.level} Boss`
     : isLatePhaseLevel(state.level)
     ? `${state.level} Finale`
@@ -437,7 +481,8 @@ function syncHud(): void {
 
 /** Updates the compact overview of the current run's strongest upgrade directions. */
 function syncBuildHud(): void {
-  const summary = getRunBuildSummary(state.run);
+  const build = getRunBuildSummary(state.run);
+  const summary = state.endlessModifier ? `${build} · ${state.endlessModifier.label}` : build;
   if (summary === lastBuildSummary) return;
   buildSummaryEl.textContent = summary;
   lastBuildSummary = summary;
@@ -666,6 +711,47 @@ function syncEffectsPanel(now: number): void {
   lastEffectsPanelUpdateAt = now;
 }
 
+/** Pauses the game for a one-time explanation of a newly introduced mechanic. */
+function showContextInstruction(id: string, title: string, text: string): void {
+  if (hasSeenInstruction(id)) return;
+
+  markInstructionSeen(id);
+  overlayMode = "tutorial";
+  overlayReturnPhase = state.phase;
+  state.phase = "paused";
+  hideLeaderboardSubmit();
+  hideUpgradeChoices();
+  endlessButton.classList.add("hidden");
+  overlayTitle.textContent = title;
+  overlayText.textContent = text;
+  actionButton.textContent = "Verstanden";
+  actionButton.classList.remove("hidden");
+  overlay.classList.remove("hidden");
+  syncStageCursor();
+  syncHud();
+}
+
+/** Opens the always-available short rule reference without marking tutorial progress. */
+function showHelp(): void {
+  if (overlayMode === "help") return;
+
+  overlayMode = "help";
+  overlayReturnPhase = state.phase;
+  state.phase = "paused";
+  hideLeaderboardSubmit();
+  hideUpgradeChoices();
+  endlessButton.classList.add("hidden");
+  overlayTitle.textContent = "Spielhilfe";
+  overlayText.textContent =
+    "Steuerung\nMaus oder Touch bewegt das Paddle. Klicke auf das Paddle, um den Ball zu starten.\n\n" +
+    "Power-Ups\nSammle eine Kapsel ein. Aktive Effekte und ihre Restzeit stehen rechts im HUD. Beim Laser schießt du per Mausklick.\n\n" +
+    "Boss: Der Kern\nZerstöre zuerst beide Seitenpanzer. Erst dann wird der Kern verwundbar.";
+  actionButton.textContent = "Zurück zum Spiel";
+  actionButton.classList.remove("hidden");
+  overlay.classList.remove("hidden");
+  syncStageCursor();
+}
+
 /** Creates a stable power-up HUD chip so countdown updates do not restart CSS animations. */
 function createEffectChip(type: string, label: string, name: string, color: string): HTMLElement {
   const chip = document.createElement("div");
@@ -690,8 +776,11 @@ function createEffectChip(type: string, label: string, name: string, color: stri
 
 /** Populates and reveals the overlay used for non-play states. */
 function setOverlay(title: string, text: string, buttonText: string): void {
+  overlayMode = "normal";
+  overlayReturnPhase = null;
   hideLeaderboardSubmit();
   hideUpgradeChoices();
+  endlessButton.classList.add("hidden");
   overlayTitle.textContent = title;
   overlayText.textContent = text;
   actionButton.textContent = buttonText;
@@ -703,7 +792,10 @@ function setOverlay(title: string, text: string, buttonText: string): void {
 function hideOverlay(): void {
   hideLeaderboardSubmit();
   hideUpgradeChoices();
+  endlessButton.classList.add("hidden");
   overlay.classList.add("hidden");
+  overlayMode = "normal";
+  overlayReturnPhase = null;
 }
 
 /** Hides and resets the optional leaderboard name form. */
@@ -743,6 +835,11 @@ function showUpgradeChoices(): void {
     state.run.selectedUpgradeIds,
     state.eliteLevel ? 4 : 3,
   );
+  if (state.run.pendingUpgradeOptions.length === 0) {
+    state.phase = "levelComplete";
+    setOverlay("Build vollendet", "Alle verfuegbaren Upgrades sind aktiv. Der Endloslauf geht weiter.", "Weiter");
+    return;
+  }
   overlayTitle.textContent = "Upgrade waehlen";
   overlayText.textContent = state.eliteLevel
     ? "Elite-Level geschafft. Waehle eine staerkere Auswahl fuer den weiteren Run."
@@ -870,7 +967,8 @@ function syncCoreCharge(now: number): void {
 
 /** Returns the current base ball speed for the active level. */
 function getBaseBallSpeed(): number {
-  return clamp(300 + (state.level - 1) * 16, 300, 480);
+  const campaignSpeed = clamp(300 + (state.level - 1) * 16, 300, 480);
+  return state.mode === "endless" ? campaignSpeed * getEndlessSpeedMultiplier(state.level) : campaignSpeed;
 }
 
 /**
@@ -971,7 +1069,10 @@ function resetPowerUps(): void {
 
 /** Builds and installs the current level while keeping the game state in the orchestrator. */
 function loadLevelBricks(levelNumber: number): void {
-  const result = buildLevel(levelNumber, W);
+  state.endlessModifier = state.mode === "endless" ? selectEndlessModifier() : null;
+  const result = state.endlessModifier
+    ? buildEndlessLevel(levelNumber, W, state.endlessModifier)
+    : buildLevel(levelNumber, W);
   bricks.length = 0;
   bricks.push(...result.bricks);
   state.eliteLevel = result.eliteLevel;
@@ -998,9 +1099,16 @@ function resetRoundState(): void {
 /** Starts a fresh run from level 1. */
 function startNewGame(): void {
   state.phase = "playing";
+  state.mode = getDevelopmentStartMode(window.location.search, import.meta.env.DEV);
+  state.endlessModifier = null;
+  leaderboard = state.mode === "endless" ? endlessLeaderboard : campaignLeaderboard;
+  state.highScore =
+    state.mode === "endless"
+      ? endlessLeaderboard[0]?.score ?? 0
+      : Math.max(campaignHighScore, campaignLeaderboard[0]?.score ?? 0);
   state.score = 0;
   state.lives = 3;
-  state.level = getDevelopmentStartLevel(window.location.search, import.meta.env.DEV);
+  state.level = getDevelopmentStartLevel(window.location.search, import.meta.env.DEV, state.mode);
   state.combo = createComboState();
   state.run = createRunState();
   state.mission = createMissionForLevel(state.level);
@@ -1010,6 +1118,14 @@ function startNewGame(): void {
   resetRoundState();
   hideOverlay();
   syncHud();
+  renderLeaderboard();
+  if (isBossLevel(state.level)) {
+    showContextInstruction(
+      "boss-armor",
+      "Bossmechanik: Der Kern",
+      "Der Kern ist zunächst geschützt. Zerstöre zuerst beide Seitenpanzer. Erst danach kannst du den eigentlichen Boss angreifen.",
+    );
+  }
 }
 
 /** Starts a specific level within the current run. */
@@ -1022,7 +1138,10 @@ function startLevel(levelNumber: number): void {
   loadLevelBricks(state.level);
   resetRoundState();
   hideOverlay();
-  if (isBossLevel(levelNumber)) {
+  if (state.mode === "endless" && state.endlessModifier) {
+    const prefix = state.eliteLevel ? "Endlos-Elite" : "Endlos";
+    spawnFloatingScoreText(W / 2, 58, 0, performance.now(), `${prefix}: ${state.endlessModifier.label}`);
+  } else if (isBossLevel(levelNumber)) {
     spawnFloatingScoreText(W / 2, 58, 0, performance.now(), "Boss: Der Kern");
   } else if (isLatePhaseLevel(levelNumber)) {
     spawnFloatingScoreText(W / 2, 58, 0, performance.now(), "Finalphase");
@@ -1030,6 +1149,13 @@ function startLevel(levelNumber: number): void {
     spawnFloatingScoreText(W / 2, 58, 0, performance.now(), "Elite: Sprengkammer");
   }
   syncHud();
+  if (isBossLevel(levelNumber)) {
+    showContextInstruction(
+      "boss-armor",
+      "Bossmechanik: Der Kern",
+      "Der Kern ist zunächst geschützt. Zerstöre zuerst beide Seitenpanzer. Erst danach kannst du den eigentlichen Boss angreifen.",
+    );
+  }
 }
 
 /** Pauses gameplay and reveals the pause overlay. */
@@ -1079,10 +1205,29 @@ function showWinScreen(): void {
   playSound("level");
 }
 
+/** Lets the player bank the campaign result or carry the complete build into endless mode. */
+function showCampaignComplete(): void {
+  state.phase = "campaignComplete";
+  setOverlay(
+    "Der Kern ist besiegt",
+    "Beende den Run fuer die Kampagnen-Bestenliste oder spiele mit Leben, Punkten und Upgrades endlos weiter.",
+    "Run beenden",
+  );
+  endlessButton.classList.remove("hidden");
+  syncHud();
+  playSound("level");
+}
+
 /** Shows the final game-over overlay. */
 function showGameOver(): void {
   state.phase = "gameover";
-  setOverlay("Game Over", "Du hast keine Leben mehr. Starte eine neue Runde, wenn du willst.", "Neu starten");
+  setOverlay(
+    state.mode === "endless" ? "Endloslauf beendet" : "Game Over",
+    state.mode === "endless"
+      ? `Du hast Level ${state.level} erreicht. Trage deinen Endlos-Score ein oder starte eine neue Kampagne.`
+      : "Du hast keine Leben mehr. Starte eine neue Runde, wenn du willst.",
+    "Neu starten",
+  );
   showLeaderboardSubmitIfQualified();
   syncHud();
   playSound("lose");
@@ -1090,14 +1235,47 @@ function showGameOver(): void {
 
 /** Resolves the next action from the currently visible overlay state. */
 function proceedFromOverlay(): void {
+  if (overlayMode === "tutorial") {
+    const returnPhase = overlayReturnPhase;
+    overlayMode = "normal";
+    overlayReturnPhase = null;
+    overlay.classList.add("hidden");
+    state.phase = returnPhase === "playing" ? "playing" : returnPhase ?? "playing";
+    syncStageCursor();
+    syncHud();
+    return;
+  }
+
+  if (overlayMode === "help") {
+    const returnPhase = overlayReturnPhase;
+    overlayMode = "normal";
+    overlayReturnPhase = null;
+    overlay.classList.add("hidden");
+    if (returnPhase === "paused") {
+      setOverlay("Pausiert", "Druecke P, Esc oder den Button, um weiterzuspielen.", "Weiter");
+    } else if (returnPhase === "title") {
+      showTitleScreen();
+    } else {
+      state.phase = returnPhase ?? "playing";
+      syncStageCursor();
+      syncHud();
+    }
+    return;
+  }
+
   if (state.phase === "title" || state.phase === "gameover" || state.phase === "win") {
     startNewGame();
     return;
   }
 
+  if (state.phase === "campaignComplete") {
+    showWinScreen();
+    return;
+  }
+
   if (state.phase === "levelComplete") {
-    if (state.level >= MAX_LEVELS) {
-      showWinScreen();
+    if (state.mode === "campaign" && state.level >= MAX_LEVELS) {
+      showCampaignComplete();
     } else {
       startLevel(state.level + 1);
     }
@@ -1429,7 +1607,7 @@ function registerPiercingSynergyHit(ball: Ball, x: number, y: number, now: numbe
 function consumeCoreCharge(ball: Ball, x: number, y: number, now: number): void {
   const multiplier = ball.chargeDamageMultiplier;
   ball.chargeDamageMultiplier = 1;
-  if (multiplier < state.run.modifiers.stickyGiantMaxDamageMultiplier - 0.05) return;
+  if (!isFullCoreCharge(multiplier, state.run.modifiers.stickyGiantMaxDamageMultiplier)) return;
 
   const maxRadius = 92;
   const particles = Array.from({ length: 24 }, (_, index) => ({
@@ -1617,7 +1795,7 @@ function spawnPowerUpAt(x: number, y: number, dropChance = 1): boolean {
     x,
     y,
     size: 22,
-    vy: 180 + state.level * 12,
+    vy: 180 + Math.min(state.level, 25) * 12,
     type: chosen,
   });
   return true;
@@ -1635,8 +1813,8 @@ function handleLevelClear(): void {
   breakCombo();
   syncHud();
 
-  if (state.level >= MAX_LEVELS) {
-    showWinScreen();
+  if (state.mode === "campaign" && state.level >= MAX_LEVELS) {
+    showCampaignComplete();
     return;
   }
 
@@ -2071,6 +2249,13 @@ function applyPowerUp(type: PowerUpType, now: number): void {
   syncHud();
   syncEffectsPanel(now);
   playSound("power");
+  if (type === "laser") {
+    showContextInstruction(
+      "laser-control",
+      "Laser aktiviert",
+      "Du hast das Laser-Power-Up aufgesammelt. Klicke jetzt ins Spielfeld, um zwei Laserstrahlen abzufeuern.",
+    );
+  }
 }
 
 /** Executes one fixed simulation step. */
@@ -2279,6 +2464,18 @@ function handleActionClick(): void {
   proceedFromOverlay();
 }
 
+/** Continues the completed campaign as an endless run without resetting progress. */
+function handleEndlessClick(): void {
+  if (state.phase !== "campaignComplete") return;
+
+  ensureAudio();
+  state.mode = "endless";
+  leaderboard = endlessLeaderboard;
+  state.highScore = Math.max(state.score, endlessLeaderboard[0]?.score ?? 0);
+  renderLeaderboard();
+  startLevel(ENDLESS_START_LEVEL);
+}
+
 /** Applies the selected between-level upgrade and starts the next level. */
 function handleUpgradeChoiceClick(event: MouseEvent): void {
   const target = event.target instanceof Element ? event.target.closest<HTMLButtonElement>("[data-upgrade-id]") : null;
@@ -2300,8 +2497,15 @@ function handleScoreSubmit(event: SubmitEvent): void {
 
   const name = sanitizePlayerName(playerNameInput.value);
   leaderboard = addLeaderboardEntry(leaderboard, name, pendingLeaderboardScore);
-  setHighScore(leaderboard[0]?.score ?? state.highScore);
-  saveLeaderboard(leaderboard);
+  if (state.mode === "endless") {
+    endlessLeaderboard = leaderboard;
+    state.highScore = Math.max(state.highScore, leaderboard[0]?.score ?? 0);
+    saveEndlessLeaderboard(endlessLeaderboard);
+  } else {
+    campaignLeaderboard = leaderboard;
+    setHighScore(leaderboard[0]?.score ?? state.highScore);
+    saveLeaderboard(campaignLeaderboard);
+  }
   renderLeaderboard();
   syncHud();
   saveLastPlayerName(name);
@@ -2428,9 +2632,11 @@ stage.addEventListener("pointerleave", handleStagePointerLeave);
 canvas.addEventListener("pointerup", handlePointerUp);
 canvas.addEventListener("pointerleave", handlePointerUp);
 actionButton.addEventListener("click", handleActionClick);
+endlessButton.addEventListener("click", handleEndlessClick);
 pauseButton.addEventListener("click", togglePauseFromButton);
 mobilePauseButton.addEventListener("click", togglePauseFromButton);
 mobileFullscreenButton.addEventListener("click", toggleMobileFocusMode);
+helpButton.addEventListener("click", showHelp);
 document.addEventListener("fullscreenchange", handleFullscreenChange);
 document.addEventListener("webkitfullscreenchange", handleFullscreenChange);
 scoreSubmitForm.addEventListener("submit", handleScoreSubmit);

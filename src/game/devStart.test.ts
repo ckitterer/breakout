@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { getDevelopmentStartLevel } from "./devStart";
+import { getDevelopmentStartLevel, getDevelopmentStartMode } from "./devStart";
 
 describe("development start level", () => {
   it("reads a valid level from the development URL", () => {
@@ -14,5 +14,11 @@ describe("development start level", () => {
 
   it("ignores the URL outside development", () => {
     expect(getDevelopmentStartLevel("?level=12", false)).toBe(1);
+  });
+
+  it("supports direct endless smoke tests only in development", () => {
+    expect(getDevelopmentStartMode("?mode=endless&level=21", true)).toBe("endless");
+    expect(getDevelopmentStartLevel("?mode=endless&level=21", true, "endless")).toBe(21);
+    expect(getDevelopmentStartMode("?mode=endless&level=21", false)).toBe("campaign");
   });
 });
