@@ -273,6 +273,17 @@ let missionFeedbackTimer: number | undefined;
 type OverlayMode = "normal" | "tutorial" | "help";
 let overlayMode: OverlayMode = "normal";
 let overlayReturnPhase: GameState["phase"] | null = null;
+let helpOverlaySnapshot: {
+  mode: OverlayMode;
+  returnPhase: GameState["phase"] | null;
+  title: string;
+  text: string;
+  buttonText: string;
+  actionClass: string;
+  upgradeClass: string;
+  leaderboardClass: string;
+  endlessClass: string;
+} | null = null;
 
 const INSTRUCTION_STORAGE_PREFIX = "breakout-instruction-seen:";
 
@@ -735,11 +746,22 @@ function showContextInstruction(id: string, title: string, text: string): void {
 function showHelp(): void {
   if (overlayMode === "help") return;
 
+  helpOverlaySnapshot = {
+    mode: overlayMode,
+    returnPhase: overlayReturnPhase,
+    title: overlayTitle.textContent ?? "",
+    text: overlayText.textContent ?? "",
+    buttonText: actionButton.textContent ?? "",
+    actionClass: actionButton.className,
+    upgradeClass: upgradeChoices.className,
+    leaderboardClass: scoreSubmitForm.className,
+    endlessClass: endlessButton.className,
+  };
   overlayMode = "help";
   overlayReturnPhase = state.phase;
   state.phase = "paused";
-  hideLeaderboardSubmit();
-  hideUpgradeChoices();
+  scoreSubmitForm.classList.add("hidden");
+  upgradeChoices.classList.add("hidden");
   endlessButton.classList.add("hidden");
   overlayTitle.textContent = "Spielhilfe";
   overlayText.textContent =
@@ -1248,18 +1270,23 @@ function proceedFromOverlay(): void {
 
   if (overlayMode === "help") {
     const returnPhase = overlayReturnPhase;
-    overlayMode = "normal";
-    overlayReturnPhase = null;
-    overlay.classList.add("hidden");
-    if (returnPhase === "paused") {
-      setOverlay("Pausiert", "Druecke P, Esc oder den Button, um weiterzuspielen.", "Weiter");
-    } else if (returnPhase === "title") {
-      showTitleScreen();
-    } else {
-      state.phase = returnPhase ?? "playing";
-      syncStageCursor();
-      syncHud();
+    const snapshot = helpOverlaySnapshot;
+    helpOverlaySnapshot = null;
+    overlayMode = snapshot?.mode ?? "normal";
+    overlayReturnPhase = snapshot?.returnPhase ?? null;
+    state.phase = returnPhase ?? "playing";
+    if (snapshot) {
+      overlayTitle.textContent = snapshot.title;
+      overlayText.textContent = snapshot.text;
+      actionButton.textContent = snapshot.buttonText;
+      actionButton.className = snapshot.actionClass;
+      upgradeChoices.className = snapshot.upgradeClass;
+      scoreSubmitForm.className = snapshot.leaderboardClass;
+      endlessButton.className = snapshot.endlessClass;
     }
+    overlay.classList.toggle("hidden", state.phase === "playing");
+    syncStageCursor();
+    syncHud();
     return;
   }
 
