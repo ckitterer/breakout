@@ -1,6 +1,16 @@
-export type GamePhase = "title" | "playing" | "paused" | "levelComplete" | "upgrade" | "gameover" | "win";
+export type GamePhase =
+  | "title"
+  | "playing"
+  | "paused"
+  | "levelComplete"
+  | "upgrade"
+  | "bossDefeated"
+  | "campaignComplete"
+  | "gameover"
+  | "win";
 
 export type InputMode = "mouse" | "keyboard";
+export type GameMode = "campaign" | "endless";
 
 export type PowerUpType =
   | "wide"
@@ -25,7 +35,7 @@ export type TimedEffectType =
   | "score"
   | "slowDrops";
 
-export type BrickType = "normal" | "hard" | "explosive" | "gold" | "regen";
+export type BrickType = "normal" | "hard" | "steel" | "explosive" | "gold" | "regen";
 
 export type Brick = {
   x: number;
@@ -59,6 +69,53 @@ export type Ball = {
   attachOffsetX: number;
   bricksHitSincePaddle: number;
   launchedAt: number;
+  bossHitCooldownUntil: number;
+  piercingHitsSinceExplosion: number;
+  chargeStartedAt: number;
+  chargeDamageMultiplier: number;
+};
+
+export type BossPhase = 1 | 2 | 3;
+
+export type BossArmorPlate = {
+  id: "left" | "right";
+  side: -1 | 1;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  hp: number;
+  maxHp: number;
+  destroyed: boolean;
+};
+
+export type BossAttackWarning = {
+  x: number;
+  width: number;
+  firesAt: number;
+};
+
+export type BossProjectile = {
+  x: number;
+  y: number;
+  radius: number;
+  vy: number;
+};
+
+export type BossState = {
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  hp: number;
+  maxHp: number;
+  phase: BossPhase;
+  defeated: boolean;
+  vx: number;
+  armor: BossArmorPlate[];
+  nextAttackAt: number;
+  lastRandomDropAt: number;
 };
 
 export type LaserBolt = {
@@ -100,11 +157,26 @@ export type MissionState = {
 
 export type UpgradeRarity = "common" | "rare" | "epic";
 
+export type UpgradeCategory =
+  | "paddle"
+  | "mission"
+  | "combo"
+  | "powerup"
+  | "defense"
+  | "laser"
+  | "explosion"
+  | "gold";
+
 export type UpgradeDefinition = {
   id: string;
   title: string;
   description: string;
   rarity: UpgradeRarity;
+  categories: UpgradeCategory[];
+  maxStacks: number;
+  synergy?: boolean;
+  requiresAllUpgradeIds?: string[];
+  requirementLabel?: string;
 };
 
 export type RunModifierState = {
@@ -117,12 +189,20 @@ export type RunModifierState = {
   levelClearBonusMultiplier: number;
   goldScoreMultiplierBonus: number;
   explosionRadiusMultiplier: number;
+  laserExplosionEveryHits: number;
+  multiBallComboTimeMultiplier: number;
+  goldGuaranteedPowerUp: boolean;
+  piercingExplosionEveryHits: number;
+  shieldComboExtensionMs: number;
+  slowLaserDamageMultiplier: number;
+  stickyGiantMaxDamageMultiplier: number;
 };
 
 export type RunState = {
   selectedUpgradeIds: string[];
   modifiers: RunModifierState;
   pendingUpgradeOptions: UpgradeDefinition[];
+  laserHitsSinceExplosion: number;
 };
 
 export type EffectState = {
@@ -148,12 +228,16 @@ export type EffectState = {
 
 export type GameState = {
   phase: GamePhase;
+  mode: GameMode;
   score: number;
   highScore: number;
   lives: number;
   level: number;
   eliteLevel: boolean;
   bricksRemaining: number;
+  totalBricksInLevel: number;
+  boss: BossState | null;
+  endlessModifier: import("./endless").EndlessModifier | null;
   inputMode: InputMode;
   keys: {
     left: boolean;

@@ -68,8 +68,21 @@ const missionPool: MissionDefinition[] = [
   },
 ];
 
-export function createMissionForLevel(level: number): MissionState {
-  const definition = missionPool[(level - 1) % missionPool.length];
+/**
+ * Creates a fresh mission and skips definitions that are currently excluded.
+ * Exclusions let a completed mission be replaced immediately without repeating it.
+ */
+export function createMissionForLevel(level: number, excludedIds: string[] = []): MissionState {
+  const startIndex = (level - 1) % missionPool.length;
+  let definition = missionPool[startIndex];
+
+  for (let offset = 0; offset < missionPool.length; offset += 1) {
+    const candidate = missionPool[(startIndex + offset) % missionPool.length];
+    if (!excludedIds.includes(candidate.id)) {
+      definition = candidate;
+      break;
+    }
+  }
 
   return {
     definition,
